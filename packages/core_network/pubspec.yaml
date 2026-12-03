@@ -1,0 +1,11 @@
+name: core_network
+description: Shared enterprise networking and TLS pinning.
+publish_to: none
+version: 1.0.0
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  dio: ^5.11.1
+  http_certificate_pinning: ^3.0.2

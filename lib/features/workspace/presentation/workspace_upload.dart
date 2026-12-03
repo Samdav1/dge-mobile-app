@@ -1,0 +1,211 @@
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/widgets/button_loading_label.dart';
+import '../data/workspace_api.dart';
+import 'workspace_ui.dart';
+
+enum WorkspaceUploadKind { identity, portfolio, vehicle, license, avatar }
+
+class WorkspaceUpload extends ConsumerStatefulWidget {
+  const WorkspaceUpload({required this.kind, this.recordId, super.key});
+
+  final WorkspaceUploadKind kind;
+  final String? recordId;
+
+  @override
+  ConsumerState<WorkspaceUpload> createState() => _WorkspaceUploadState();
+}
+
+class _WorkspaceUploadState extends ConsumerState<WorkspaceUpload> {
+  static const _documentTypes = {
+    'passport': 'Passport',
+    'drivers_license': 'Driver’s license',
+    'national_id': 'National ID',
+    'utility_bill': 'Utility bill',
+    'bank_statement': 'Bank statement',
+  };
+  final _number = TextEditingController();
+  String? _type;
+  XFile? _file;
+  bool _picking = false;
+  bool _sending = false;
+  String? _error;
+
+  bool get _identity => widget.kind == WorkspaceUploadKind.identity;
+
+  String get _title => switch (widget.kind) {
+    WorkspaceUploadKind.identity => 'Submit Identity Document',
+    WorkspaceUploadKind.avatar => 'Change Profile Photo',
+    WorkspaceUploadKind.portfolio => 'Upload Portfolio Media',
+    WorkspaceUploadKind.vehicle => 'Upload Vehicle Photo',
+    WorkspaceUploadKind.license => 'Upload Driver’s License',
+  };
+
+  @override
+  void dispose() {
+    _number.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pick() async {
+    setState(() {
+      _picking = true;
+      _error = null;
+    });
+    final portfolio = widget.kind == WorkspaceUploadKind.portfolio;
+    try {
+      final file = await openFile(
+        acceptedTypeGroups: [
+          const XTypeGroup(
+            label: 'Images',
+            extensions: ['jpg', 'jpeg', 'png'],
+            uniformTypeIdentifiers: ['public.jpeg', 'public.png'],
+          ),
+          if (_identity)
+            const XTypeGroup(
+              label: 'PDF',
+              extensions: ['pdf'],
+              uniformTypeIdentifiers: ['com.adobe.pdf'],
+            ),
+          if (portfolio)
+            const XTypeGroup(
+              label: 'Video',
+              extensions: ['mp4', 'mov'],
+              uniformTypeIdentifiers: [
+                'public.mpeg-4',
+                'com.apple.quicktime-movie',
+              ],
+            ),
+        ],
+      );
+      if (mounted && file != null) setState(() => _file = file);
+    } on Exception {
+      if (mounted) setState(() => _error = 'Could not open the file picker.');
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+  }
+
+  Future<void> _submit() async {
+    final file = _file;
+    final type = _type;
+    final number = _number.text.trim();
+    if (_sending || _picking) return;
+    if (file == null || (_identity && (type == null || number.isEmpty))) {
+      setState(
+        () => _error = 'Complete the required fields and choose a file.',
+      );
+      return;
+    }
+    setState(() {
+      _sending = true;
+      _error = null;
+    });
+    try {
+      if (_identity || widget.kind == WorkspaceUploadKind.license) {
+        final confirmed = await workspaceConfirm(
+          context,
+          'Submit verification file?',
+          'The selected file will be sent to DGE for review.',
+        );
+        if (!mounted || !confirmed) return;
+      }
+      final length = await file.length();
+      final limit = widget.kind == WorkspaceUploadKind.portfolio ? 100 : 20;
+      if (length == 0 || length > limit * 1024 * 1024) {
+        throw WorkspaceFailure('Choose a file smaller than $limit MB.');
+      }
+      if (!mounted) return;
+      final portfolioId = widget.recordId;
+      if (widget.kind == WorkspaceUploadKind.portfolio && portfolioId == null) {
+        throw const WorkspaceFailure(
+          'Save your portfolio before adding media.',
+        );
+      }
+      final (path, method) = switch (widget.kind) {
+        WorkspaceUploadKind.identity => ('kyc/create_user_kyc', 'POST'),
+        WorkspaceUploadKind.portfolio => (
+          'portfolio/create_portfolio_media?portfolio_id='
+              '${Uri.encodeQueryComponent(portfolioId!)}',
+          'POST',
+        ),
+        WorkspaceUploadKind.avatar => ('profile/update_profile', 'PATCH'),
+        WorkspaceUploadKind.vehicle => ('drivers/car-picture', 'PATCH'),
+        WorkspaceUploadKind.license => ('drivers/license-picture', 'PATCH'),
+      };
+      await ref
+          .read(workspaceApiProvider)
+          .upload(
+            path,
+            method: method,
+            fileField: switch (widget.kind) {
+              WorkspaceUploadKind.identity => 'verification_file',
+              WorkspaceUploadKind.avatar => 'avatar_file',
+              _ => 'file',
+            },
+            filename: file.name,
+            length: length,
+            openRead: file.openRead,
+            fields: _identity
+                ? {'id_type': type!, 'id_value': number}
+                : const {},
+          );
+      if (mounted) Navigator.pop(context, true);
+    } on WorkspaceFailure catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } on Exception {
+      if (mounted) {
+        setState(() => _error = 'Could not read or upload this file.');
+      }
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_sending,
+    child: WorkspaceDrawer(
+      title: _title,
+      children: [
+        if (_identity) ...[
+          DropdownButtonFormField<String>(
+            initialValue: _type,
+            decoration: const InputDecoration(labelText: 'Document type'),
+            items: [
+              for (final entry in _documentTypes.entries)
+                DropdownMenuItem(value: entry.key, child: Text(entry.value)),
+            ],
+            onChanged: _sending
+                ? null
+                : (value) => setState(() => _type = value),
+          ),
+          TextField(
+            controller: _number,
+            enabled: !_sending,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: const InputDecoration(labelText: 'Document number'),
+          ),
+        ],
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: _sending || _picking ? null : _pick,
+          icon: const Icon(Icons.attach_file),
+          label: Text(_file == null ? 'Choose File' : 'Replace Selected File'),
+        ),
+        if (_file case final file?)
+          Text(file.name, overflow: TextOverflow.ellipsis),
+        if (_error case final error?)
+          Semantics(liveRegion: true, child: Text(error)),
+        FilledButton(
+          style: goldLoadingStyle(loading: _sending),
+          onPressed: _sending || _picking ? null : _submit,
+          child: ButtonLoadingLabel(loading: _sending, label: 'Submit File'),
+        ),
+      ],
+    ),
+  );
+}

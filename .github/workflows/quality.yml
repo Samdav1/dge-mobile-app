@@ -1,0 +1,42 @@
+name: Quality gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.0"
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: dart format --output=none --set-exit-if-changed lib test integration_test
+      - run: flutter analyze
+      - run: flutter test --coverage
+      - name: Enforce minimum domain coverage
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          lines = Path("coverage/lcov.info").read_text().splitlines()
+          found = hit = 0
+          in_domain = False
+          for line in lines:
+              if line.startswith("SF:"):
+                  parts = Path(line[3:]).parts
+                  in_domain = "features" in parts and "domain" in parts
+              elif in_domain and line.startswith("LF:"):
+                  found += int(line.split(":", 1)[1])
+              elif in_domain and line.startswith("LH:"):
+                  hit += int(line.split(":", 1)[1])
+          coverage = 100 * hit / found if found else 0
+          print(f"Domain coverage: {coverage:.1f}%")
+          if coverage < 80:
+              raise SystemExit("Domain coverage is below 80%")
+          PY
+      - run: flutter build apk --release --flavor dev -t lib/main_dev.dart --obfuscate --split-debug-info=build/debug-symbols/dev --dart-define=APP_ENV=dev --dart-define=API_BASE_URL=https://api.dev.dge.invalid

@@ -1,0 +1,13 @@
+name: core_storage
+description: Shared secure storage and encrypted database contracts.
+publish_to: none
+version: 1.0.0
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  drift: ^2.35.4
+  flutter_secure_storage: ^11.2.0

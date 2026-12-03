@@ -1,0 +1,48 @@
+name: dge_app
+description: DGE enterprise mobile application.
+publish_to: none
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  crypto: ^3.0.8
+  cupertino_icons: ^1.0.8
+  dio: ^5.11.1
+  drift: ^2.35.4
+  flutter_appauth: ^13.1.0
+  flutter_riverpod: ^3.5.0
+  flutter_secure_storage: ^11.2.0
+  freerasp: ^9.1.0
+  http_certificate_pinning: ^3.0.2
+  local_auth: ^3.0.2
+  material_ui: ^1.11.1
+  sentry_flutter: ^10.7.0
+  sqlcipher_flutter_libs: ^0.7.0+eol
+  file_selector: ^1.1.0
+  flutter_map: ^8.3.2
+  latlong2: ^0.10.1
+  url_launcher: ^6.3.3
+  web_socket_channel: ^3.0.3
+  flutter_idensic_mobile_sdk_plugin: ^1.47.1
+  geolocator: ^14.1.2
+
+dev_dependencies:
+  build_runner: ^2.17.1
+  drift_dev: ^2.35.3
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+  melos: ^8.6.0
+  mocktail: ^1.0.5
+  very_good_analysis: ^11.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/auth/

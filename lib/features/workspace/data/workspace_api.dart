@@ -1,0 +1,126 @@
+import 'package:dio/dio.dart';
+
+typedef WorkspaceRow = Map<String, Object?>;
+
+class WorkspaceFailure implements Exception {
+  const WorkspaceFailure(this.message);
+  final String message;
+}
+
+class WorkspaceApi {
+  const WorkspaceApi(this._dio, this._token);
+
+  final Dio _dio;
+  final String _token;
+
+  String get apiBaseUrl => _dio.options.baseUrl;
+
+  Future<List<WorkspaceRow>> list(
+    String path, {
+    Map<String, Object?>? query,
+  }) async {
+    final body = await _request(path, query: query);
+    if (body is List<Object?> && body.every((row) => row is WorkspaceRow)) {
+      return body.cast<WorkspaceRow>();
+    }
+    throw const WorkspaceFailure('The server returned an unexpected list.');
+  }
+
+  Future<List<WorkspaceRow>> listOptional(String path) async {
+    try {
+      return await list(path);
+    } on _WorkspaceNotFound {
+      return const [];
+    }
+  }
+
+  Future<WorkspaceRow?> read(String path) async {
+    final body = await _request(path);
+    if (body == null || body is WorkspaceRow) return body as WorkspaceRow?;
+    throw const WorkspaceFailure('The server returned an unexpected response.');
+  }
+
+  Future<WorkspaceRow?> readOptional(String path) async {
+    try {
+      return await read(path);
+    } on _WorkspaceNotFound {
+      return null;
+    }
+  }
+
+  Future<WorkspaceRow?> write(
+    String path, {
+    String method = 'POST',
+    Object? data,
+  }) async {
+    final body = await _request(path, method: method, data: data);
+    return body is WorkspaceRow ? body : null;
+  }
+
+  FormData form(Map<String, String> values) => FormData.fromMap(values);
+
+  Future<void> upload(
+    String path, {
+    String method = 'POST',
+    required String fileField,
+    required String filename,
+    required int length,
+    required Stream<List<int>> Function() openRead,
+    Map<String, String> fields = const {},
+  }) async {
+    await _request(
+      path,
+      method: method,
+      data: FormData.fromMap({
+        ...fields,
+        fileField: MultipartFile.fromStream(
+          openRead,
+          length,
+          filename: filename,
+        ),
+      }),
+    );
+  }
+
+  Future<Object?> _request(
+    String path, {
+    String method = 'GET',
+    Object? data,
+    Map<String, Object?>? query,
+  }) async {
+    if (_dio.options.baseUrl.isEmpty || _token.isEmpty) {
+      throw const WorkspaceFailure(
+        'This feature is unavailable on this build.',
+      );
+    }
+    try {
+      final response = await _dio.request<Object?>(
+        path,
+        data: data,
+        queryParameters: query,
+        options: Options(
+          method: method,
+          headers: {'Authorization': 'Bearer $_token'},
+        ),
+      );
+      return response.data;
+    } on DioException catch (error) {
+      throw switch (error.response?.statusCode) {
+        404 => const _WorkspaceNotFound(),
+        401 ||
+        403 => const WorkspaceFailure('Access denied. Sign in and retry.'),
+        409 => const WorkspaceFailure('This item changed. Refresh and retry.'),
+        422 => const WorkspaceFailure(
+          'The server could not accept these details.',
+        ),
+        _ => const WorkspaceFailure(
+          'Could not complete the request. Try again.',
+        ),
+      };
+    }
+  }
+}
+
+class _WorkspaceNotFound extends WorkspaceFailure {
+  const _WorkspaceNotFound() : super('This item could not be found.');
+}
