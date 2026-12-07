@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dge_app/app/dge_app.dart';
+import 'package:dge_app/core/widgets/dge_app_bar.dart';
 import 'package:dge_app/features/auth/domain/entities/auth_credentials.dart';
 import 'package:dge_app/features/auth/domain/entities/auth_failure.dart';
 import 'package:dge_app/features/auth/domain/entities/auth_session.dart';
@@ -8,6 +9,11 @@ import 'package:dge_app/features/auth/domain/repositories/auth_repository.dart';
 import 'package:dge_app/features/auth/presentation/auth_controller.dart';
 import 'package:dge_app/features/ecosystem/domain/ecosystem_repository.dart';
 import 'package:dge_app/features/ecosystem/presentation/ecosystem_providers.dart';
+import 'package:dge_app/features/ecosystem/presentation/post_job_drawer.dart';
+import 'package:dge_app/features/workspace/data/workspace_api.dart';
+import 'package:dge_app/features/workspace/presentation/workspace_ui.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -26,12 +32,70 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetViewInsets);
     final repository = _AuthRepository();
     when(repository.getCurrentSession).thenAnswer((_) async => null);
     final login = Completer<AuthSession>();
     when(() => repository.login(any())).thenAnswer((_) => login.future);
     when(repository.logout).thenAnswer((_) async {});
     final catalog = _CatalogRepository();
+    final workspace = Dio(BaseOptions(baseUrl: 'https://example.test/'));
+    addTearDown(workspace.close);
+    workspace.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          handler.resolve(
+            Response<Object?>(
+              requestOptions: options,
+              data: switch (options.path) {
+                'wallets/get_user_wallet' => [
+                  {
+                    'wallet_type': 'deposit',
+                    'currency': 'NGN',
+                    'balance_cents': 50000,
+                  },
+                ],
+                'payments/deposit/history' ||
+                'transactions/transactions/user/' => <Object?>[],
+                _ => {'country': 'Nigeria', 'state': 'Lagos', 'city': 'Ikeja'},
+              },
+            ),
+          );
+        },
+      ),
+    );
+    const newJob = (
+      title: 'Office cleaning request',
+      description: 'Clean a shared office every Friday.',
+      categoryId: 'clean',
+      minCents: 350000,
+      maxCents: 500000,
+    );
+    const jobLocation = (country: 'Nigeria', state: 'Lagos', city: 'Ikeja');
+    when(
+      () => catalog.postJob(
+        'access',
+        newJob,
+        location: jobLocation,
+        paymentMethod: 'cash',
+      ),
+    ).thenAnswer((_) async {});
+    const newService = (
+      name: 'Weekly office cleaning',
+      description: 'Scheduled office cleaning for teams and shared workplaces.',
+      price: 2500.0,
+      type: 'physical',
+    );
+    final saveService = Completer<void>();
+    when(
+      () => catalog.saveService(
+        'access',
+        newService,
+        categoryId: 'clean',
+        discountPercent: 10,
+        keywords: 'office, cleaning',
+      ),
+    ).thenAnswer((_) => saveService.future);
     const service = CatalogService(
       id: 'service',
       providerId: 'provider',
@@ -101,7 +165,7 @@ void main() {
       )),
     ).thenAnswer((_) async => [job]);
     final JobSubmission delivered = (
-      id: 'submission',
+      id: '6b5bff21-5f81-433e-a4ec-9b6bc9932dcf',
       text: 'Work delivered',
       createdAt: DateTime.utc(2026, 11, 6),
       images: const [],
@@ -157,6 +221,9 @@ void main() {
         overrides: [
           authRepositoryProvider.overrideWithValue(repository),
           ecosystemRepositoryProvider.overrideWithValue(catalog),
+          workspaceApiProvider.overrideWithValue(
+            WorkspaceApi(workspace, 'access'),
+          ),
         ],
         child: const DgeApp(),
       ),
@@ -192,6 +259,16 @@ void main() {
     expect(find.text('Discover Services'), findsOneWidget);
     final navigation = tester.widget<NavigationBar>(find.byType(NavigationBar));
     expect(navigation.selectedIndex, 0);
+    final walletTab = find.byKey(const ValueKey('raised-wallet-tab'));
+    expect(tester.getSize(walletTab), const Size(52, 52));
+    await tester.tap(walletTab);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      2,
+    );
+    await tester.tap(find.widgetWithText(NavigationDestination, 'Ecosystem'));
+    await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ChoiceChip, 'Cleaning'));
     await tester.pumpAndSettle();
     expect(find.text('Back to Ecosystem'), findsOneWidget);
@@ -208,8 +285,13 @@ void main() {
     await tester.ensureVisible(find.text('Home cleaning'));
     await tester.tap(find.text('Home cleaning'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Send request at listed price'));
-    await tester.tap(find.text('Send request at listed price'));
+    expect(find.text('Service Details'), findsOneWidget);
+    expect(
+      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      0,
+    );
+    await tester.ensureVisible(find.text('Apply'));
+    await tester.tap(find.text('Apply'));
     await tester.pumpAndSettle();
     expect(find.text('Request sent to Sam.'), findsOneWidget);
     verify(() => catalog.requestService('access', service)).called(1);
@@ -218,10 +300,127 @@ void main() {
     await tester.tap(find.text('My Jobs'));
     await tester.pumpAndSettle();
     expect(find.text('Create New Service'), findsOneWidget);
+    expect(find.text('Search this page'), findsNothing);
+    final analytics = find.widgetWithText(Card, 'Listed');
+    final analyticsSurface = tester.widget<Material>(
+      find.descendant(of: analytics, matching: find.byType(Material)).first,
+    );
+    expect(analyticsSurface.color, Colors.white);
+    expect(analyticsSurface.elevation, greaterThan(0));
+    expect(analyticsSurface.shadowColor, dgeGold.withValues(alpha: .45));
+    final allStatus = find.widgetWithText(ChoiceChip, 'All');
+    final rejected = find.widgetWithText(ChoiceChip, 'Rejected');
+    expect(tester.getCenter(allStatus).dy, tester.getCenter(rejected).dy);
+    await tester.tap(find.text('Create New Service'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Enter service name'),
+      newService.name,
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Enter description'),
+      newService.description,
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Enter price'),
+      '2500',
+    );
+    final discount = find.text('Yes');
+    await tester.ensureVisible(discount);
+    await tester.tap(discount);
+    await tester.pumpAndSettle();
+    final percent = find.widgetWithText(TextFormField, 'Enter percentage');
+    await tester.ensureVisible(percent);
+    await tester.enterText(percent, '10');
+    final serviceType = find.byType(DropdownButtonFormField<String>);
+    await tester.ensureVisible(serviceType);
+    await tester.tap(serviceType);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Physical').last);
+    await tester.pumpAndSettle();
+    final category = find.widgetWithText(ChoiceChip, 'Cleaning');
+    await tester.ensureVisible(category);
+    await tester.tap(category);
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'e.g. design, logo, branding'),
+      'office, cleaning',
+    );
+    final create = find.text('Create Service');
+    await tester.ensureVisible(create);
+    await tester.tap(create);
+    await tester.pump();
+    expect(find.bySemanticsLabel('Loading Create Service'), findsOneWidget);
+    saveService.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Service submitted for review.'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
 
     await tester.tap(find.widgetWithText(NavigationDestination, 'Posted'));
     await tester.pumpAndSettle();
     expect(find.text('Job Board'), findsOneWidget);
+    await tester.tap(find.text('Post Job'));
+    tester.view.physicalSize = const Size(320, 540);
+    await tester.pumpAndSettle();
+    expect(find.text('Post a Job').hitTestable(), findsOneWidget);
+    final drawer = find.byType(PostJobDrawer);
+    Finder jobField(String label) => find.descendant(
+      of: drawer,
+      matching: find.widgetWithText(TextFormField, label),
+    );
+    await tester.enterText(jobField('Job Title *'), newJob.title);
+    await tester.enterText(jobField('Description *'), newJob.description);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 245);
+    await tester.pumpAndSettle();
+    expect(find.text('Post a Job').hitTestable(), findsOneWidget);
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    final jobCategory = find.descendant(
+      of: drawer,
+      matching: find.widgetWithText(ChoiceChip, 'Cleaning'),
+    );
+    await tester.ensureVisible(jobCategory);
+    await tester.tap(jobCategory);
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextFormField>(jobField('City / Town / Locality'))
+          .controller
+          ?.text,
+      'Ikeja',
+    );
+    await tester.ensureVisible(jobField('Min'));
+    await tester.enterText(jobField('Min'), '3500');
+    await tester.enterText(jobField('Max'), '5000');
+    final method = find.widgetWithText(
+      DropdownButtonFormField<String>,
+      'Payment Method *',
+    );
+    await tester.ensureVisible(method);
+    await tester.tap(method);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Offline (Cash) Payment').last);
+    await tester.pumpAndSettle();
+    final publish = find.descendant(
+      of: drawer,
+      matching: find.text('Post Job'),
+    );
+    await tester.ensureVisible(publish);
+    expect(find.text('Choose cover image').hitTestable(), findsOneWidget);
+    await tester.tap(publish);
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(find.text('Job posted.'), findsOneWidget);
+    verify(
+      () => catalog.postJob(
+        'access',
+        newJob,
+        location: jobLocation,
+        paymentMethod: 'cash',
+      ),
+    ).called(1);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
     await tester.drag(find.byType(RefreshIndicator), const Offset(0, -500));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Office cleaning job'));
@@ -254,25 +453,94 @@ void main() {
     await tester.ensureVisible(find.text('Submitted'));
     await tester.tap(find.text('Submitted'));
     await tester.pumpAndSettle();
+    expect(find.text('Held in Escrow'), findsOneWidget);
+    expect(find.widgetWithText(CircleAvatar, 'S'), findsOneWidget);
+    expect(tester.widget<Text>(find.text('Work delivered')).maxLines, 2);
     await tester.tap(find.text('View Submission'));
     await tester.pumpAndSettle();
     expect(find.text('Submission Details'), findsOneWidget);
+    final releaseAction = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'Approve & Release Funds'),
+    );
+    expect(releaseAction.style?.backgroundColor?.resolve({}), dgeGold);
+    expect(find.text('No attachments included'), findsOneWidget);
+    expect(find.byIcon(Icons.inventory_2_outlined), findsNothing);
+    expect(find.text('6b5bff21…932dcf'), findsOneWidget);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    String? copied;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    final copyId = find.byTooltip('Copy submission ID');
+    await tester.ensureVisible(copyId);
+    await tester.tap(copyId);
+    await tester.pumpAndSettle();
+    expect(copied, delivered.id);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Ongoing Jobs'));
     await tester.tap(find.text('Ongoing Jobs'));
     await tester.pumpAndSettle();
+    final ongoingCard = find.widgetWithText(Card, 'Workstream & Details');
+    expect(
+      tester
+          .widget<Material>(
+            find
+                .descendant(of: ongoingCard, matching: find.byType(Material))
+                .first,
+          )
+          .color,
+      Colors.white,
+    );
     await tester.tap(find.text('Workstream & Details'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Work delivered'));
-    await tester.tap(find.text('Work delivered'));
+    tester.view.physicalSize = const Size(320, 540);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Approve & Release Payment').hitTestable(),
+      findsOneWidget,
+    );
+    final refund = find.text('Request Refund').hitTestable();
+    final dispute = find.text('Dispute Contract').hitTestable();
+    expect(tester.getCenter(refund).dy, tester.getCenter(dispute).dy);
+    final original = find.text('View Original Service');
+    await tester.ensureVisible(original);
+    await tester.tap(original);
+    await tester.pumpAndSettle();
+    expect(find.text('Original Service').hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('Close').hitTestable());
+    await tester.pumpAndSettle();
+    final deliverable = find.widgetWithText(ListTile, 'Work delivered');
+    await tester.ensureVisible(deliverable);
+    await tester.pumpAndSettle();
+    await tester.tap(deliverable.hitTestable());
     await tester.pumpAndSettle();
     expect(find.text('Submission Details'), findsOneWidget);
-    await tester.ensureVisible(find.text('Approve & Release'));
-    await tester.tap(find.text('Approve & Release'));
+    final issue = find.text('Report an Issue');
+    final approve = find.text('Approve & Release Funds');
+    expect(issue.hitTestable(), findsOneWidget);
+    expect(approve.hitTestable(), findsOneWidget);
+    await tester.tap(issue);
+    await tester.pumpAndSettle();
+    expect(find.text('Open a dispute for this escrow?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    verifyNever(
+      () => catalog.actOnContract('access', 'contract', EscrowAction.dispute),
+    );
+    await tester.tap(approve);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     await tester.tap(find.text('Confirm'));
+    tester.view.physicalSize = const Size(390, 844);
     await tester.pumpAndSettle();
     verify(
       () => catalog.actOnContract('access', 'contract', EscrowAction.release),

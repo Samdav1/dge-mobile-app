@@ -129,7 +129,9 @@ void main() {
             Response<Object?>(
               requestOptions: options,
               statusCode: 200,
-              data: const <Object?>[],
+              data: options.path == 'media/upload/job-image'
+                  ? {'url': '/static/posted_jobs/cover.png'}
+                  : const <Object?>[],
             ),
           );
         },
@@ -145,24 +147,48 @@ void main() {
       mine: false,
       nearMe: false,
     ));
-    await repository.postJob('access', (
-      title: 'Private chef',
-      description: 'Dinner for six',
+    await repository.postJob(
+      'access',
+      (
+        title: 'Private chef',
+        description: 'Dinner for six',
+        categoryId: 'category',
+        minCents: 12000,
+        maxCents: 14000,
+      ),
+      location: (country: 'Nigeria', state: 'Lagos', city: 'Ikeja'),
+      paymentMethod: 'cash',
+      imagePath: '/static/posted_jobs/cover.png',
+    );
+    await repository.saveService(
+      'access',
+      (
+        name: 'Private chef',
+        description: 'Dinner for six',
+        price: 120.5,
+        type: 'physical',
+      ),
       categoryId: 'category',
-      minCents: 12000,
-      maxCents: 14000,
-    ));
-    await repository.saveService('access', (
-      name: 'Private chef',
-      description: 'Dinner for six',
-      price: 120.5,
-      type: 'physical',
-    ), categoryId: 'category');
+      discountPercent: 12.5,
+      keywords: 'dining, catering',
+      image: (
+        filename: 'service.png',
+        mimeType: 'image/png',
+        length: 3,
+        openRead: () => Stream.value([1, 2, 3]),
+      ),
+    );
 
     await repository.bidOnJob('access', 'job', (
       serviceId: 'service',
       cents: 175050,
       message: 'Available Monday.',
+    ));
+    final coverPath = await repository.uploadJobImage('access', (
+      filename: 'cover.png',
+      mimeType: 'image/png',
+      length: 3,
+      openRead: () => Stream.value([1, 2, 3]),
     ));
 
     expect(requests[0].uri.path, '/v1/posted_jobs/');
@@ -175,19 +201,36 @@ void main() {
     expect(requests[1].method, 'POST');
     expect(requests[1].data, {
       'title': 'Private chef',
-      'description': 'Dinner for six',
+      'description':
+          'Dinner for six\n\n📍 Location: Ikeja, Lagos, Nigeria\n'
+          '<!--job_location:'
+          '{"country":"Nigeria","state":"Lagos","city":"Ikeja"}-->',
       'category_id': 'category',
       'min_price_cents': 12000,
       'max_price_cents': 14000,
+      'payment_method': 'cash',
+      'image': '/static/posted_jobs/cover.png',
     });
     expect(requests[2].uri.path, '/v1/services/services/');
-    expect(Map.fromEntries((requests[2].data as FormData).fields), {
+    final serviceForm = requests[2].data as FormData;
+    expect(Map.fromEntries(serviceForm.fields), {
       'name': 'Private chef',
       'description': 'Dinner for six',
       'price': '120.5',
       'service_type': 'physical',
       'category_ids': '["category"]',
+      'discount': 'true',
+      'discount_percent': '12.5',
+      'meta_tags': 'dining, catering',
+      'keywords': 'dining, catering',
     });
+    final image = serviceForm.files.single;
+    expect(image.key, 'image');
+    expect(image.value.filename, 'service.png');
+    expect(image.value.contentType.toString(), 'image/png');
+    expect(await image.value.finalize().toList(), [
+      [1, 2, 3],
+    ]);
     expect(requests[3].uri.path, '/v1/price_negotiation/posted_job/job/bid');
     expect(requests[3].method, 'POST');
     expect(requests[3].data, {
@@ -195,6 +238,12 @@ void main() {
       'proposed_price_cents': 175050,
       'message': 'Available Monday.',
     });
+    expect(coverPath, '/static/posted_jobs/cover.png');
+    expect(requests[4].path, 'media/upload/job-image');
+    final cover = (requests[4].data as FormData).files.single;
+    expect(cover.key, 'file');
+    expect(cover.value.filename, 'cover.png');
+    expect(cover.value.contentType.toString(), 'image/png');
   });
   test('reads escrow identity and deliverables and posts a release', () async {
     final dio = Dio(BaseOptions(baseUrl: 'https://example.test/v1/'));
@@ -241,5 +290,8 @@ void main() {
     expect(requests.last.uri.path, '/v1/escrow/escrows/contract/release');
     expect(requests.last.method, 'POST');
     expect(requests.last.headers['Authorization'], 'Bearer access');
+    await repository.actOnContract('access', 'contract', EscrowAction.dispute);
+    expect(requests.last.uri.path, '/v1/escrow/escrows/contract/dispute');
+    expect(requests.last.method, 'POST');
   });
 }

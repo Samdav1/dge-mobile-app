@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../core/widgets/dge_bottom_sheet.dart';
 import '../../../../core/widgets/button_loading_label.dart';
 import '../../../../core/widgets/dge_app_bar.dart';
 import '../../../ecosystem/presentation/ecosystem_page.dart';
@@ -52,24 +53,16 @@ class _AuthPageState extends ConsumerState<AuthPage> {
       if (!mounted) return;
       if (ref.read(authControllerProvider).session == null) {
         if (issue == SignInIssue.credentials) _passwordController.clear();
-        final action = await showModalBottomSheet<SignInRecovery>(
+        final action = await showDgeBottomSheet<SignInRecovery>(
           context: context,
-          backgroundColor: authDrawerBackground(context),
-          showDragHandle: true,
-          useSafeArea: true,
-          isScrollControlled: true,
           builder: (_) => SignInFailureDrawer(issue ?? SignInIssue.service),
         );
         if (mounted && action == SignInRecovery.reset) _openRecovery();
         return;
       }
       _passwordController.clear();
-      await showModalBottomSheet<void>(
+      await showDgeBottomSheet<void>(
         context: context,
-        backgroundColor: authDrawerBackground(context),
-        showDragHandle: true,
-        useSafeArea: true,
-        isScrollControlled: true,
         isDismissible: false,
         enableDrag: false,
         builder: (_) => SignInSuccessDrawer(
@@ -219,7 +212,8 @@ class _AuthCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final isRegister = mode == AuthMode.register;
 
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     const fieldGap = SizedBox(height: 10);
     return Container(
       constraints: BoxConstraints(minHeight: minHeight),
@@ -245,11 +239,8 @@ class _AuthCard extends StatelessWidget {
             Text(
               isRegister ? 'Create Account' : 'Login Account',
               textAlign: isRegister ? TextAlign.start : TextAlign.center,
-              style: TextStyle(
+              style: theme.textTheme.headlineSmall?.copyWith(
                 color: colors.onSurface,
-                fontSize: 18,
-                height: 1.2,
-                fontWeight: FontWeight.w800,
               ),
             ),
             if (isRegister) ...[
@@ -398,10 +389,7 @@ class _AuthCard extends StatelessWidget {
                   onPressed: submitting ? null : onSubmit,
                   style: FilledButton.styleFrom(
                     backgroundColor: Colors.transparent,
-                    foregroundColor:
-                        Theme.of(context).brightness == Brightness.light
-                        ? Colors.white
-                        : const Color(0xFF19160E),
+                    foregroundColor: Colors.white,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
@@ -633,11 +621,7 @@ class _AuthField extends StatelessWidget {
       children: [
         Text(
           label,
-          style: TextStyle(
-            color: colors.onSurface,
-            fontSize: 10,
-            fontWeight: FontWeight.w700,
-          ),
+          style: theme.textTheme.labelMedium?.copyWith(color: colors.onSurface),
         ),
         const SizedBox(height: 5),
         ConstrainedBox(
@@ -647,17 +631,15 @@ class _AuthField extends StatelessWidget {
             obscureText: obscureText,
             keyboardType: keyboardType,
             textCapitalization: textCapitalization,
-            style: TextStyle(
+            style: theme.textTheme.bodyMedium?.copyWith(
               color: light ? Colors.black : Colors.white,
-              fontSize: 12,
             ),
             decoration: InputDecoration(
               hintText: hint,
-              hintStyle: TextStyle(
+              hintStyle: theme.textTheme.bodyMedium?.copyWith(
                 color: light
                     ? const Color(0xFF646464)
                     : const Color(0xFFD0D0D0),
-                fontSize: 11,
               ),
               prefixIcon: prefix,
               suffixIcon: suffix,

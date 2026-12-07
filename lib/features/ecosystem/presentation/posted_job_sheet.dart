@@ -1,10 +1,12 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/widgets/dge_bottom_sheet.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../../../core/widgets/dge_app_bar.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../domain/ecosystem_repository.dart';
+import '../domain/job_location.dart';
 import 'ecosystem_providers.dart';
 
 String jobBudget(BuildContext context, PostedJob job) =>
@@ -20,8 +22,11 @@ String _money(BuildContext context, int cents) {
 String jobDate(BuildContext context, PostedJob job) =>
     MaterialLocalizations.of(context).formatMediumDate(job.createdAt.toLocal());
 
-String jobPayment(PostedJob job) =>
-    job.paymentMethod == 'platform' ? 'Platform escrow' : job.paymentMethod;
+String jobPayment(PostedJob job) => switch (job.paymentMethod) {
+  'platform' => 'Platform escrow',
+  'cash' => 'Offline cash',
+  _ => job.paymentMethod,
+};
 
 class PostedJobHero extends StatelessWidget {
   const PostedJobHero({required this.job, super.key});
@@ -30,18 +35,18 @@ class PostedJobHero extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final placeholder = DecoratedBox(
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [colors.secondaryContainer, colors.surfaceContainerHighest],
+          colors: dark
+              ? const [Color(0xFF242424), Color(0xFF383838)]
+              : const [Colors.white, Color(0xFFF0F0F0)],
         ),
       ),
-      child: Center(
-        child: Icon(Icons.image_outlined, color: colors.onSecondaryContainer),
-      ),
+      child: const Center(child: Icon(Icons.image_outlined, color: dgeGold)),
     );
     return ClipRRect(
       borderRadius: BorderRadius.circular(12),
@@ -113,7 +118,13 @@ class PostedJobDetailsSheet extends ConsumerWidget {
         ),
         const SizedBox(height: 8),
         Text('Job Description', style: Theme.of(context).textTheme.titleSmall),
-        Text(job.description),
+        Text(jobDescription(job.description)),
+        if (jobLocationLabel(job.description).isNotEmpty)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.place_outlined, color: dgeGold),
+            title: Text(jobLocationLabel(job.description)),
+          ),
         const SizedBox(height: 16),
         if (state.isLoading) const LinearProgressIndicator(),
         if (state.hasError)
@@ -123,11 +134,8 @@ class PostedJobDetailsSheet extends ConsumerWidget {
             onPressed: state is! AsyncData<PostedJob>
                 ? null
                 : () async {
-                    final sent = await showModalBottomSheet<bool>(
+                    final sent = await showDgeBottomSheet<bool>(
                       context: context,
-                      isScrollControlled: true,
-                      useSafeArea: true,
-                      showDragHandle: true,
                       enableDrag: false,
                       isDismissible: false,
                       builder: (_) => _JobApplication(
@@ -262,7 +270,9 @@ class _JobApplicationState extends ConsumerState<_JobApplication> {
                           ref.invalidate(bidServicesProvider);
                           ref.invalidate(ownedServicesProvider);
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Service created.')),
+                            const SnackBar(
+                              content: Text('Service submitted for review.'),
+                            ),
                           );
                         }
                       },

@@ -185,6 +185,16 @@ payment method, image, and bid count where available. The DTO does not include t
 job's location or a points deduction rule, so the app leaves those off the cards
 and application message.
 
+### Mobile navigation and layout
+
+Use app bars with a clear screen title and back control for pushed screens.
+Use bottom navigation for top-level sections and bottom sheets for contextual
+actions. Omit breadcrumbs throughout the Flutter app.
+
+Use web references for content and branding. Adapt the interaction to touch
+screens, system safe areas, and the keyboard. Use wrapping or scrolling when
+space is limited, and keep primary actions reachable on compact screens.
+
 ### Mobile drawers for Job Board flows
 
 Use bottom drawers for details and actions that begin inside an existing tab.

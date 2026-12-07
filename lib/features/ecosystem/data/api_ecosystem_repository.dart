@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 
 import '../domain/ecosystem_repository.dart';
+import '../domain/job_location.dart';
 
 class ApiEcosystemRepository implements EcosystemRepository {
   const ApiEcosystemRepository(this._dio);
@@ -56,12 +57,34 @@ class ApiEcosystemRepository implements EcosystemRepository {
           ].nonNulls.join(' ')
         : '';
     final reviews = <String, ServiceReview>{};
+    final publicLinks = <String, Uri>{};
     for (final portfolio in _maps(row['portfolio'])) {
+      if (portfolio['visibility'] == 'public') {
+        for (final field in [
+          'website',
+          'facebook',
+          'instagram',
+          'twitter',
+          'youtube',
+        ]) {
+          final link = Uri.tryParse(_string(portfolio[field]) ?? '');
+          if (link != null &&
+              link.scheme == 'https' &&
+              link.host.isNotEmpty &&
+              link.userInfo.isEmpty) {
+            publicLinks.putIfAbsent(field, () => link);
+          }
+        }
+      }
       for (final review in _maps(portfolio['reviews'])) {
         final id = _string(review['id']);
         final rating = _int(review['rating']);
         if (id != null && rating != null && rating >= 1 && rating <= 5) {
-          reviews[id] = ServiceReview(rating, _string(review['comment']) ?? '');
+          reviews[id] = ServiceReview(
+            rating,
+            _string(review['comment']) ?? '',
+            createdAt: DateTime.tryParse(_string(review['created_at']) ?? ''),
+          );
         }
       }
     }
@@ -84,6 +107,7 @@ class ApiEcosystemRepository implements EcosystemRepository {
           .nonNulls
           .toList(),
       reviews: reviews.values.toList(),
+      publicLinks: publicLinks,
       image: image != null && image.scheme == 'https' && image.host.isNotEmpty
           ? image
           : null,
@@ -278,7 +302,6 @@ class ApiEcosystemRepository implements EcosystemRepository {
     if (date == null || min == null || max == null || min < 0 || max < min) {
       throw const EcosystemFailure('The server returned invalid job details.');
     }
-    final image = Uri.tryParse(_string(row['image']) ?? '');
     return (
       id: _requiredString(row, 'id'),
       title: _requiredString(row, 'title'),
@@ -288,9 +311,7 @@ class ApiEcosystemRepository implements EcosystemRepository {
       createdAt: date,
       bidCount: _int(row['bid_count']),
       poster: user is Map<String, Object?> ? _string(user['username']) : null,
-      image: image != null && image.scheme == 'https' && image.host.isNotEmpty
-          ? image
-          : null,
+      image: _postedJobImage(_string(row['image'])),
       category: category is Map<String, Object?>
           ? _string(category['name'])
           : null,
@@ -353,15 +374,94 @@ class ApiEcosystemRepository implements EcosystemRepository {
     },
   );
 
+  Uri? _postedJobImage(String? value) {
+    if (value == null) return null;
+    final image = Uri.tryParse(value);
+    if (image == null || image.userInfo.isNotEmpty) return null;
+    if (image.scheme == 'https' && image.host.isNotEmpty) return image;
+    if (image.hasAuthority ||
+        image.hasScheme ||
+        !RegExp(r'^/static/posted_jobs/[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$')
+            .hasMatch(image.path)) {
+      return null;
+    }
+    final base = Uri.tryParse(_dio.options.baseUrl);
+    if (base == null || base.host.isEmpty) return null;
+    return base.resolve(image.path);
+  }
+
   @override
-  Future<void> postJob(String accessToken, JobDraft job) =>
-      _write('posted_jobs/', accessToken, 'POST', {
-        'title': job.title,
-        'description': job.description,
-        'category_id': job.categoryId,
-        'min_price_cents': job.minCents,
-        'max_price_cents': job.maxCents,
-      });
+  Future<void> postJob(
+    String accessToken,
+    JobDraft job, {
+    JobLocation? location,
+    String paymentMethod = 'platform',
+    String? imagePath,
+  }) async {
+    try {
+      await _dio.post<Object?>(
+        'posted_jobs/',
+        options: _options(accessToken),
+        data: {
+          'title': job.title,
+          'description': location == null
+              ? job.description
+              : descriptionWithJobLocation(job.description, location),
+          'category_id': job.categoryId,
+          'min_price_cents': job.minCents,
+          'max_price_cents': job.maxCents,
+          'payment_method': paymentMethod,
+          'image': ?imagePath,
+        },
+      );
+    } on DioException catch (error) {
+      final body = error.response?.data;
+      final detail = body is Map<String, Object?> ? body['detail'] : null;
+      if (detail is String &&
+          (detail.startsWith('Insufficient wallet balance') ||
+              detail.startsWith('No deposit wallet found'))) {
+        throw const EcosystemFailure(
+          'Fund your wallet to cover the maximum budget or choose cash.',
+        );
+      }
+      if (error.response?.statusCode == 403 &&
+          detail is String &&
+          detail.startsWith('KYC verification required')) {
+        throw const EcosystemFailure(
+          'Verify your identity before posting a job.',
+        );
+      }
+      throw _failure(error);
+    }
+  }
+
+  @override
+  Future<String> uploadJobImage(String accessToken, ServiceImage image) async {
+    try {
+      final response = await _dio.post<Object?>(
+        'media/upload/job-image',
+        options: _options(accessToken),
+        data: FormData.fromMap({
+          'file': MultipartFile.fromStream(
+            image.openRead,
+            image.length,
+            filename: image.filename,
+            contentType: DioMediaType.parse(image.mimeType),
+          ),
+        }),
+      );
+      final body = response.data;
+      final path = body is Map<String, Object?> ? _string(body['url']) : null;
+      if (_postedJobImage(path) == null) {
+        throw const EcosystemFailure('The cover image could not be saved.');
+      }
+      return path!;
+    } on DioException {
+      throw const EcosystemFailure(
+        'Could not upload the cover image. Try again.',
+      );
+    }
+  }
 
   @override
   Future<List<OwnedService>> ownedServices(String accessToken, int offset) =>
@@ -403,24 +503,61 @@ class ApiEcosystemRepository implements EcosystemRepository {
     ServiceDraft service, {
     OwnedService? original,
     String? categoryId,
-  }) => _write(
-    original == null
-        ? 'services/services/'
-        : 'services/services/${Uri.encodeComponent(original.service.id)}',
-    accessToken,
-    original == null ? 'POST' : 'PUT',
-    FormData.fromMap({
+    double? discountPercent,
+    String? keywords,
+    ServiceImage? image,
+  }) async {
+    final data = FormData.fromMap({
       'name': service.name,
       'description': service.description,
       'price': service.price,
       'service_type': service.type,
       if (categoryId != null) 'category_ids': jsonEncode([categoryId]),
-      if (original != null) ...{
-        'discount': original.discount,
-        'discount_percent': original.discountPercent,
+      'discount': original?.discount ?? (discountPercent != null),
+      'discount_percent': ?(discountPercent ?? original?.discountPercent),
+      if (keywords != null) ...{
+        // The creation endpoint currently persists keywords as metadata.
+        'meta_tags': keywords,
+        'keywords': keywords,
       },
-    }),
-  );
+      if (image != null)
+        'image': MultipartFile.fromStream(
+          image.openRead,
+          image.length,
+          filename: image.filename,
+          contentType: DioMediaType.parse(image.mimeType),
+        ),
+    });
+    try {
+      await _dio.request<Object?>(
+        original == null
+            ? 'services/services/'
+            : 'services/services/${Uri.encodeComponent(original.service.id)}',
+        options: _options(accessToken)
+          ..method = original == null ? 'POST' : 'PUT',
+        data: data,
+      );
+    } on DioException catch (error) {
+      final response = error.response;
+      final body = response?.data;
+      if (original == null && response?.statusCode == 403 && body is Map) {
+        final detail = body['detail'];
+        if (detail is String &&
+            detail.startsWith('KYC verification required')) {
+          throw const EcosystemFailure(
+            'Verify your identity before listing a service.',
+          );
+        }
+        if (detail is String &&
+            detail.startsWith('Email verification required')) {
+          throw const EcosystemFailure(
+            'Verify your email before listing a service.',
+          );
+        }
+      }
+      throw _failure(error);
+    }
+  }
 
   Future<void> _write(
     String path,

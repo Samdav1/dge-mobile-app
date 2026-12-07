@@ -485,9 +485,7 @@ class _PasswordRecoveryPageState extends ConsumerState<PasswordRecoveryPage> {
     style: FilledButton.styleFrom(
       backgroundColor: dgeGold,
       disabledBackgroundColor: _busy ? dgeGold : null,
-      foregroundColor: Theme.of(context).brightness == Brightness.light
-          ? Colors.white
-          : const Color(0xFF211A0A),
+      foregroundColor: Colors.white,
       minimumSize: const Size.fromHeight(50),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
     ),

@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/widgets/dge_app_bar.dart';
 
-Color authDrawerBackground(BuildContext context) =>
+Color _authDrawerBackground(BuildContext context) =>
     Theme.of(context).brightness == Brightness.dark
     ? Colors.black
     : Colors.white;
@@ -23,7 +23,7 @@ class AuthDrawerScaffold extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final background = authDrawerBackground(context);
+    final background = _authDrawerBackground(context);
     final compact = MediaQuery.sizeOf(context).width < 600;
     return Scaffold(
       backgroundColor: background,
@@ -67,7 +67,7 @@ class AuthDrawerScaffold extends StatelessWidget {
                                   tooltip: 'Back',
                                   style: IconButton.styleFrom(
                                     backgroundColor: dgeGold,
-                                    foregroundColor: const Color(0xFF19160E),
+                                    foregroundColor: Colors.white,
                                   ),
                                   onPressed: onBack,
                                   icon: const Icon(Icons.arrow_back),

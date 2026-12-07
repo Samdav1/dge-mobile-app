@@ -78,13 +78,23 @@ class Gateway(SimpleHTTPRequestHandler):
 
         parts = urlsplit(self.path)
         path = unquote(parts.path)
-        if (not re.fullmatch(r"/backend/[A-Za-z0-9_.~/\-]+", path)
+        job_image = (
+            self.command in ("GET", "HEAD")
+            and re.fullmatch(
+                r"/static/posted_jobs/[0-9a-f-]{36}\.(jpg|jpeg|png|webp)",
+                path,
+                re.IGNORECASE,
+            )
+        )
+        if not job_image and (
+                not re.fullmatch(r"/backend/[A-Za-z0-9_.~/\-]+", path)
                 or any(segment in (".", "..") for segment in path.split("/"))
                 or path.startswith(("/backend/super_admin", "/backend/admin"))):
             self.send_error(404)
             return
 
-        target = BACKEND + "/v1/" + parts.path[len("/backend/"):]
+        target = (BACKEND + path if job_image
+                  else BACKEND + "/v1/" + parts.path[len("/backend/"):])
         if path in ROTATION_PATHS:
             refresh = cookie_value(self.headers.get("Cookie", ""), COOKIE_NAME)
             if not refresh:
@@ -98,6 +108,8 @@ class Gateway(SimpleHTTPRequestHandler):
             target += "?" + parts.query
         headers = {name: self.headers[name] for name in ("Accept", "Authorization", "Content-Type")
                    if name in self.headers}
+        if job_image:
+            headers.pop("Authorization", None)
         headers["X-API-KEY"] = self.api_key
         length = int(self.headers.get("Content-Length", 0))
         if length < 0 or length > 110 * 1024 * 1024:
@@ -118,6 +130,13 @@ class Gateway(SimpleHTTPRequestHandler):
             body = response.read()
             rotated = None
             content_type = response.headers.get("Content-Type")
+            if job_image:
+                if response.status != 200:
+                    self.send_error(response.status)
+                    return
+                if content_type not in ("image/jpeg", "image/png", "image/webp"):
+                    self.send_error(502)
+                    return
             transformed = path in AUTH_PATHS - {"/backend/auth/logout"} and response.status == 200
             if transformed:
                 try:
@@ -141,6 +160,8 @@ class Gateway(SimpleHTTPRequestHandler):
             self.send_response(response.status)
             if content_type:
                 self.send_header("Content-Type", content_type)
+            if job_image:
+                self.send_header("X-Content-Type-Options", "nosniff")
             if not transformed and response.headers.get("Content-Encoding"):
                 self.send_header("Content-Encoding", response.headers["Content-Encoding"])
             if rotated:
@@ -154,7 +175,7 @@ class Gateway(SimpleHTTPRequestHandler):
                 self.wfile.write(body)
 
     def do_GET(self):
-        if self.path.startswith("/backend/"):
+        if self.path.startswith(("/backend/", "/static/posted_jobs/")):
             self.proxy()
         elif self.permitted():
             super().do_GET()
@@ -162,7 +183,7 @@ class Gateway(SimpleHTTPRequestHandler):
             self.send_error(403)
 
     def do_HEAD(self):
-        if self.path.startswith("/backend/"):
+        if self.path.startswith(("/backend/", "/static/posted_jobs/")):
             self.proxy()
         elif self.permitted():
             super().do_HEAD()

@@ -1,3 +1,5 @@
+import 'job_location.dart';
+
 typedef CatalogQuery = ({
   String search,
   String? categoryId,
@@ -36,6 +38,7 @@ class CatalogService {
     this.type,
     this.status,
     this.providerBio,
+    this.publicLinks = const {},
   });
 
   final String id;
@@ -51,6 +54,7 @@ class CatalogService {
   final String? type;
   final String? status;
   final String? providerBio;
+  final Map<String, Uri> publicLinks;
 
   double? get averageRating => reviews.isEmpty
       ? null
@@ -59,10 +63,11 @@ class CatalogService {
 }
 
 class ServiceReview {
-  const ServiceReview(this.rating, this.comment);
+  const ServiceReview(this.rating, this.comment, {this.createdAt});
 
   final int rating;
   final String comment;
+  final DateTime? createdAt;
 }
 
 enum EcosystemSection { escrow, wallet, notifications, requests, ongoing }
@@ -107,7 +112,15 @@ abstract interface class EcosystemRepository {
 
   Future<void> bidOnJob(String accessToken, String jobId, JobBid bid);
 
-  Future<void> postJob(String accessToken, JobDraft job);
+  Future<void> postJob(
+    String accessToken,
+    JobDraft job, {
+    JobLocation? location,
+    String paymentMethod = 'platform',
+    String? imagePath,
+  });
+
+  Future<String> uploadJobImage(String accessToken, ServiceImage image);
 
   Future<List<OwnedService>> ownedServices(String accessToken, int offset);
 
@@ -116,6 +129,9 @@ abstract interface class EcosystemRepository {
     ServiceDraft service, {
     OwnedService? original,
     String? categoryId,
+    double? discountPercent,
+    String? keywords,
+    ServiceImage? image,
   });
 
   Future<void> requestService(
@@ -171,6 +187,13 @@ typedef ServiceDraft = ({
   String description,
   num price,
   String type,
+});
+
+typedef ServiceImage = ({
+  String filename,
+  String mimeType,
+  int length,
+  Stream<List<int>> Function() openRead,
 });
 
 typedef JobBid = ({String serviceId, int cents, String message});

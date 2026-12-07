@@ -2,6 +2,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../app/theme/app_theme.dart';
+import '../../../core/widgets/dge_bottom_sheet.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../../../core/widgets/dge_app_bar.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -103,13 +105,7 @@ class WorkspaceDrawer extends StatelessWidget {
 }
 
 Future<T?> workspaceDrawer<T>(BuildContext context, Widget child) =>
-    showModalBottomSheet<T>(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (_) => child,
-    );
+    showDgeBottomSheet<T>(context: context, builder: (_) => child);
 
 class WorkspaceError extends StatelessWidget {
   const WorkspaceError(this.error, this.retry, {super.key});
@@ -140,19 +136,22 @@ Future<bool> workspaceConfirm(
 ) async =>
     await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: Text(detail),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Confirm'),
-          ),
-        ],
+      builder: (context) => Theme(
+        data: AppTheme.light,
+        child: AlertDialog(
+          title: Text(title),
+          content: Text(detail),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Confirm'),
+            ),
+          ],
+        ),
       ),
     ) ??
     false;

@@ -114,7 +114,6 @@ class _SignInSuccessDrawerState extends State<SignInSuccessDrawer> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
     return PopScope(
       canPop: false,
@@ -128,7 +127,6 @@ class _SignInSuccessDrawerState extends State<SignInSuccessDrawer> {
         subtitle: 'Welcome back!',
         children: [
           Card(
-            color: dark ? const Color(0xFF121212) : colors.surfaceContainerLow,
             margin: EdgeInsets.zero,
             child: ListTile(
               leading: const CircleAvatar(child: Icon(Icons.person_outline)),

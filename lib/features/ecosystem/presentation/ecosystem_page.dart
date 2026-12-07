@@ -3,7 +3,9 @@ import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../../../core/widgets/dge_bottom_sheet.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../../../core/widgets/dge_app_bar.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -16,6 +18,7 @@ import '../domain/ecosystem_repository.dart';
 import 'ecosystem_providers.dart';
 import 'marketplace_pages.dart';
 import 'service_category_icon.dart';
+import 'service_category_picker.dart';
 import 'job_contract_drawers.dart';
 
 class EcosystemPage extends ConsumerStatefulWidget {
@@ -73,7 +76,9 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
     _debounce?.cancel();
     _searchFocus.unfocus();
     final input = _search.text.trim();
-    if (input.isNotEmpty && item != null && _matchesCategory(item, input)) {
+    if (input.isNotEmpty &&
+        item != null &&
+        matchesServiceCategory(item, input)) {
       _search.clear();
     }
     setState(() {
@@ -122,7 +127,11 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
 
   void _openSection(EcosystemSection section) {
     Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(builder: (_) => _SectionPage(section: section)),
+      MaterialPageRoute<void>(
+        builder: (_) => section == EcosystemSection.ongoing
+            ? const NegotiationsPage(acceptedOnly: true)
+            : _SectionPage(section: section),
+      ),
     );
   }
 
@@ -134,14 +143,15 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
     return PopScope<void>(
       canPop: _tab != 0 || _categoryId == null,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop && _tab == 0 && _categoryId != null) _leaveCategory();
       },
       child: Scaffold(
-        backgroundColor: Theme.of(context).brightness == Brightness.dark
+        backgroundColor: _tab == 2
+            ? WorkspaceWallet.canvasColor(context)
+            : Theme.of(context).brightness == Brightness.dark
             ? const Color(0xFF191919)
             : const Color(0xFFF8F6FA),
         appBar: DgeAppBar(
@@ -174,33 +184,9 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
             ),
           ],
         ),
-        bottomNavigationBar: NavigationBar(
-          backgroundColor: colors.surface,
-          indicatorColor: dgeGold.withValues(alpha: .24),
-          selectedIndex: _tab,
-          onDestinationSelected: (value) => setState(() => _tab = value),
-          destinations: const [
-            NavigationDestination(
-              icon: Icon(Icons.hub_outlined),
-              label: 'Ecosystem',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.work_outline),
-              label: 'My Jobs',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.account_balance_wallet_outlined),
-              label: 'Wallet',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.assignment_outlined),
-              label: 'Posted',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.inbox_outlined),
-              label: 'Inbox',
-            ),
-          ],
+        bottomNavigationBar: _EcosystemNavigation(
+          selected: _tab,
+          onSelected: (value) => setState(() => _tab = value),
         ),
         body: switch (_tab) {
           0 => _catalog(),
@@ -563,13 +549,10 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
     List<ServiceCategory> categories,
     String selected,
   ) async {
-    final category = await showModalBottomSheet<ServiceCategory>(
+    final category = await showDgeBottomSheet<ServiceCategory>(
       context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      useSafeArea: true,
       builder: (_) =>
-          _CategoryPicker(categories: categories, selected: selected),
+          ServiceCategoryPicker(categories: categories, selected: selected),
     );
     if (mounted && category != null) {
       _selectCategory(category.id, item: category);
@@ -659,7 +642,7 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
         categories
             .where(
               (category) =>
-                  !searching || _matchesCategory(category, _searchText),
+                  !searching || matchesServiceCategory(category, _searchText),
             )
             .toList()
           ..sort((a, b) {
@@ -667,7 +650,21 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
             return _ascending ? order : -order;
           });
     final visible = sorted.take(_categoryLimit);
-    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final scaler = MediaQuery.textScalerOf(context);
+    final scale = scaler.scale(14) / 14;
+    final theme = Theme.of(context);
+    final titleStyle = theme.textTheme.labelLarge;
+    final countStyle = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final titleLine =
+        scaler.scale(titleStyle?.fontSize ?? 14) * (titleStyle?.height ?? 1.4);
+    final countLine =
+        scaler.scale(countStyle?.fontSize ?? 12) * (countStyle?.height ?? 1.4);
+    final tileHeight = (22 + 2 * titleLine + countLine).ceilToDouble().clamp(
+      62.0,
+      double.infinity,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -742,51 +739,41 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
                   for (final category in visible)
                     SizedBox(
                       width: width,
+                      height: tileHeight,
                       child: _Card(
                         child: InkWell(
                           onTap: () =>
                               _selectCategory(category.id, item: category),
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(minHeight: 62),
-                            child: Padding(
-                              padding: const EdgeInsets.all(9),
-                              child: Row(
-                                children: [
-                                  ServiceCategoryIcon(category),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.center,
-                                      children: [
+                          child: Padding(
+                            padding: const EdgeInsets.all(9),
+                            child: Row(
+                              children: [
+                                ServiceCategoryIcon(category),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Text(
+                                        category.name,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: titleStyle,
+                                      ),
+                                      if (category.count case final count?)
                                         Text(
-                                          category.name,
-                                          maxLines: 2,
+                                          '$count available',
+                                          maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .labelLarge,
+                                          style: countStyle,
                                         ),
-                                        if (category.count case final count?)
-                                          Text(
-                                            '$count available',
-                                            style: Theme.of(context)
-                                                .textTheme
-                                                .bodySmall
-                                                ?.copyWith(
-                                                  color: Theme.of(context)
-                                                      .colorScheme
-                                                      .onSurfaceVariant,
-                                                ),
-                                          ),
-                                      ],
-                                    ),
+                                    ],
                                   ),
-                                ],
-                              ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
@@ -899,6 +886,7 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
         if (spotlights.isNotEmpty) ...[
           _SectionTitle(
             'Category Spotlights',
+            singleLine: true,
             action: TextButton(
               onPressed: () {
                 setState(() => _categoryLimit += 8);
@@ -913,12 +901,16 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
               child: _Card(
                 child: ListTile(
                   leading: ServiceCategoryIcon(category),
-                  title: Text(category.name),
+                  title: Text(
+                    category.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                   subtitle: category.description == null
                       ? null
                       : Text(
                           category.description!,
-                          maxLines: 2,
+                          maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                   trailing: _CatalogBadge(
@@ -941,7 +933,8 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
                   children: [
                     ListTile(
                       leading: CircleAvatar(
-                        backgroundColor: dgeGold.withValues(alpha: .22),
+                        backgroundColor: dgeGold,
+                        foregroundColor: Colors.white,
                         child: Text(_initials(service.provider)),
                       ),
                       title: Text(service.provider),
@@ -1007,6 +1000,27 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
             ),
             const Spacer(),
             OutlinedButton(
+              style: ButtonStyle(
+                backgroundColor: WidgetStateProperty.resolveWith(
+                  (states) => states.contains(WidgetState.hovered)
+                      ? Colors.white
+                      : dgeGold,
+                ),
+                foregroundColor: WidgetStateProperty.resolveWith(
+                  (states) => states.contains(WidgetState.hovered)
+                      ? dgeGold
+                      : Colors.white,
+                ),
+                overlayColor: WidgetStateProperty.resolveWith(
+                  (states) =>
+                      states.contains(WidgetState.hovered) &&
+                          !states.contains(WidgetState.pressed) &&
+                          !states.contains(WidgetState.focused)
+                      ? Colors.transparent
+                      : null,
+                ),
+                side: const WidgetStatePropertyAll(BorderSide(color: dgeGold)),
+              ),
               onPressed: () => _openService(service),
               child: const Text('Request service'),
             ),
@@ -1150,17 +1164,195 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
     _scrollToTop();
   }
 
-  void _openService(CatalogService service) {
-    Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(builder: (_) => _ServicePage(service: service)),
+  Future<void> _openService(CatalogService service) async {
+    final destination = await Navigator.of(context).push<int>(
+      MaterialPageRoute<int>(
+        builder: (_) => _ServicePage(
+          service: service,
+          onNotifications: () => _openSection(EcosystemSection.notifications),
+          onAccount: _openAccount,
+        ),
+      ),
+    );
+    if (mounted && destination != null) {
+      setState(() => _tab = destination);
+    }
+  }
+}
+
+class _EcosystemNavigation extends StatelessWidget {
+  const _EcosystemNavigation({
+    required this.selected,
+    required this.onSelected,
+  });
+
+  final int selected;
+  final ValueChanged<int> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final surface = dark ? const Color(0xFF202020) : Colors.white;
+    final muted = dark ? const Color(0xFFAAAAAF) : const Color(0xFF8E8E93);
+    return CustomPaint(
+      painter: _WalletNavigationSurface(surface: surface, dark: dark),
+      child: Stack(
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: _WalletNavigationSurface.rise),
+            child: NavigationBarTheme(
+              data: NavigationBarThemeData(
+                iconTheme: WidgetStateProperty.resolveWith(
+                  (states) => IconThemeData(
+                    size: 22,
+                    color: states.contains(WidgetState.selected)
+                        ? dgeGold
+                        : muted,
+                  ),
+                ),
+                labelTextStyle: WidgetStateProperty.resolveWith(
+                  (states) => theme.textTheme.labelSmall?.copyWith(
+                    fontSize: 11,
+                    color: states.contains(WidgetState.selected)
+                        ? theme.colorScheme.onSurface
+                        : muted,
+                  ),
+                ),
+              ),
+              child: NavigationBar(
+                height: 62,
+                elevation: 0,
+                backgroundColor: Colors.transparent,
+                surfaceTintColor: Colors.transparent,
+                indicatorColor: Colors.transparent,
+                selectedIndex: selected,
+                onDestinationSelected: onSelected,
+                destinations: const [
+                  NavigationDestination(
+                    icon: Icon(Icons.hub_outlined),
+                    label: 'Ecosystem',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.work_outline),
+                    label: 'My Jobs',
+                  ),
+                  NavigationDestination(
+                    icon: SizedBox.square(dimension: 24),
+                    label: 'Wallet',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.assignment_outlined),
+                    label: 'Posted',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.inbox_outlined),
+                    label: 'Inbox',
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Positioned(
+            top: 3,
+            left: 0,
+            right: 0,
+            child: Center(
+              child: ExcludeSemantics(
+                child: GestureDetector(
+                  key: const ValueKey('raised-wallet-tab'),
+                  excludeFromSemantics: true,
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => onSelected(2),
+                  child: Container(
+                    width: 52,
+                    height: 52,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: dgeGold,
+                      border: Border.all(color: surface, width: 3),
+                      boxShadow: [
+                        BoxShadow(
+                          color: dgeGold.withValues(alpha: .35),
+                          offset: const Offset(0, 4),
+                          blurRadius: 12,
+                        ),
+                      ],
+                    ),
+                    child: const Icon(
+                      Icons.account_balance_wallet_outlined,
+                      color: Colors.white,
+                      size: 23,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
 
+class _WalletNavigationSurface extends CustomPainter {
+  const _WalletNavigationSurface({required this.surface, required this.dark});
+
+  static const rise = 19.0;
+  final Color surface;
+  final bool dark;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.width / 2;
+    final shoulder = center.clamp(0.0, 64.0);
+    final path = Path()
+      ..moveTo(0, rise)
+      ..lineTo(center - shoulder, rise)
+      ..cubicTo(
+        center - shoulder * .62,
+        rise,
+        center - shoulder * .60,
+        0,
+        center,
+        0,
+      )
+      ..cubicTo(
+        center + shoulder * .60,
+        0,
+        center + shoulder * .62,
+        rise,
+        center + shoulder,
+        rise,
+      )
+      ..lineTo(size.width, rise)
+      ..lineTo(size.width, size.height)
+      ..lineTo(0, size.height)
+      ..close();
+    canvas.drawShadow(
+      path,
+      Colors.black.withValues(alpha: dark ? .30 : .12),
+      8,
+      true,
+    );
+    canvas.drawPath(path, Paint()..color = surface);
+  }
+
+  @override
+  bool shouldRepaint(_WalletNavigationSurface oldDelegate) =>
+      oldDelegate.surface != surface || oldDelegate.dark != dark;
+}
+
 class _ServicePage extends ConsumerStatefulWidget {
-  const _ServicePage({required this.service});
+  const _ServicePage({
+    required this.service,
+    required this.onNotifications,
+    required this.onAccount,
+  });
 
   final CatalogService service;
+  final VoidCallback onNotifications;
+  final VoidCallback onAccount;
 
   @override
   ConsumerState<_ServicePage> createState() => _ServicePageState();
@@ -1204,11 +1396,8 @@ class _ServicePageState extends ConsumerState<_ServicePage> {
   }
 
   Future<void> _negotiate() async {
-    final offer = await showModalBottomSheet<ServiceOffer>(
+    final offer = await showDgeBottomSheet<ServiceOffer>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: true,
       builder: (_) => _ServiceOfferSheet(
         listedPrice: widget.service.price,
         initial: _draftOffer,
@@ -1223,71 +1412,299 @@ class _ServicePageState extends ConsumerState<_ServicePage> {
   Widget build(BuildContext context) {
     final service = widget.service;
     final categories = ref.watch(categoriesProvider).value ?? const [];
+    final names = categories
+        .where((item) => service.categoryIds.contains(item.id))
+        .map((item) => item.name)
+        .join(', ');
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return Scaffold(
-      appBar: const DgeAppBar(title: 'Service details'),
-      body: SafeArea(
-        top: false,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            _ServiceImage(service, height: 196),
-            const SizedBox(height: 16),
-            Text(service.name, style: theme.textTheme.headlineSmall),
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final label in [service.type, service.status].nonNulls)
-                  Chip(label: Text(label.replaceAll('_', ' '))),
-                for (final category in categories)
-                  if (service.categoryIds.contains(category.id))
-                    Chip(label: Text(category.name)),
-              ],
+      backgroundColor: theme.brightness == Brightness.dark
+          ? const Color(0xFF191919)
+          : const Color(0xFFF8F6FA),
+      appBar: DgeAppBar(
+        title: '',
+        actions: [
+          IconButton(
+            tooltip: 'Book ride',
+            icon: const Icon(Icons.local_taxi_outlined),
+            onPressed: () => Navigator.of(context).push<void>(
+              MaterialPageRoute<void>(builder: (_) => const RidesPage()),
             ),
-            Text(_price(service.price), style: theme.textTheme.titleLarge),
-            const SizedBox(height: 16),
-            const _SectionTitle('About the Service'),
-            const SizedBox(height: 4),
-            Text(service.description),
-            const SizedBox(height: 20),
-            if (service.reviews.isNotEmpty) ...[
-              _SectionTitle(
-                'Provider Reviews',
-                detail: '${service.averageRating!.toStringAsFixed(1)} ★',
-              ),
-              for (final review in service.reviews)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.star_outline, color: dgeGold),
-                  title: Text('${review.rating} / 5'),
-                  subtitle: review.comment.isEmpty
-                      ? null
-                      : Text(review.comment),
+          ),
+          IconButton(
+            tooltip: 'Notifications',
+            icon: const Icon(Icons.notifications_outlined),
+            onPressed: widget.onNotifications,
+          ),
+          IconButton(
+            tooltip: 'Account',
+            icon: const Icon(Icons.account_circle, color: dgeGold),
+            onPressed: widget.onAccount,
+          ),
+        ],
+      ),
+      bottomNavigationBar: _EcosystemNavigation(
+        selected: 0,
+        onSelected: (value) => Navigator.pop(context, value),
+      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 680),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
+            children: [
+              Text(
+                'Service Details',
+                style: theme.textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w800,
                 ),
-              const SizedBox(height: 14),
+              ),
+              const SizedBox(height: 12),
+              _Card(
+                radius: 22,
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _ServiceImage(
+                        service,
+                        height: (MediaQuery.sizeOf(context).width * .46).clamp(
+                          144.0,
+                          248.0,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Text(
+                        service.name,
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      _ServiceLabels(service, showRating: false),
+                      const SizedBox(height: 12),
+                      Text(
+                        '₦${_price(service.price)}',
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      if (service.description.isNotEmpty) ...[
+                        Text(
+                          'About the Service',
+                          style: theme.textTheme.titleSmall,
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          service.description,
+                          style: TextStyle(color: colors.onSurfaceVariant),
+                        ),
+                      ],
+                      if (names.isNotEmpty) ...[
+                        const Divider(height: 24),
+                        Text(
+                          'Category · $names',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      Text(
+                        'Service Reviews',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      if (service.reviews.isEmpty)
+                        Text(
+                          'No reviews yet.',
+                          style: TextStyle(color: colors.onSurfaceVariant),
+                        ),
+                      for (final review in service.reviews)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: _ServiceReviewCard(review),
+                        ),
+                      const SizedBox(height: 10),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: dgeGold,
+                          disabledBackgroundColor: _submitting ? dgeGold : null,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        onPressed: _submitting || _sent ? null : _request,
+                        child: ButtonLoadingLabel(
+                          loading: _submitting,
+                          label: 'Apply',
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: dgeGold,
+                          side: const BorderSide(color: dgeGold),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        onPressed: _submitting || _sent ? null : _negotiate,
+                        child: const Text('Make Negotiation'),
+                      ),
+                      if (_message case final message?)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Semantics(
+                            liveRegion: true,
+                            child: Text(message),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              _ServiceProviderCard(service),
             ],
-            FilledButton(
-              style: goldLoadingStyle(loading: _submitting),
-              onPressed: _submitting || _sent ? null : _request,
-              child: ButtonLoadingLabel(
-                loading: _submitting,
-                label: 'Send request at listed price',
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ServiceReviewCard extends StatelessWidget {
+  const _ServiceReviewCard(this.review);
+
+  final ServiceReview review;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final date = review.createdAt;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: theme.brightness == Brightness.dark
+            ? const Color(0xFF303030)
+            : const Color(0xFFF5F5F7),
+        borderRadius: BorderRadius.circular(13),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 5,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              const Icon(Icons.account_circle_outlined, size: 22),
+              if (date != null)
+                Text(
+                  MaterialLocalizations.of(context)
+                      .formatMediumDate(date.toLocal()),
+                  style: theme.textTheme.labelSmall,
+                ),
+              Semantics(
+                label: '${review.rating} out of 5 stars',
+                child: ExcludeSemantics(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: List.generate(
+                      5,
+                      (index) => Icon(
+                        index < review.rating ? Icons.star : Icons.star_outline,
+                        size: 15,
+                        color: dgeGold,
+                      ),
+                    ),
+                  ),
+                ),
               ),
-            ),
-            OutlinedButton(
-              onPressed: _submitting || _sent ? null : _negotiate,
-              child: const Text('Make Negotiation'),
-            ),
-            if (_message case final message?)
-              Semantics(liveRegion: true, child: Text(message)),
-            const SizedBox(height: 16),
-            _Card(
-              child: ListTile(
-                leading: const _GoldIcon(Icons.person_outline),
-                title: Text(service.provider),
-                subtitle: Text(service.providerBio ?? 'Service provider'),
+            ],
+          ),
+          if (review.comment.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(review.comment, style: theme.textTheme.bodySmall),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ServiceProviderCard extends StatelessWidget {
+  const _ServiceProviderCard(this.service);
+
+  final CatalogService service;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return _Card(
+      radius: 22,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: CircleAvatar(
+                backgroundColor: dgeGold,
+                foregroundColor: Colors.white,
+                child: Text(_initials(service.provider)),
               ),
+              title: Text(
+                service.provider,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              subtitle: const Text('Service provider'),
             ),
+            if (service.providerBio case final bio?) Text(bio),
+            const Divider(height: 24),
+            Text('Contact Information', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 8),
+            if (service.publicLinks.isEmpty)
+              Text(
+                'No public contact links listed.',
+                style: theme.textTheme.bodySmall,
+              ),
+            for (final entry in service.publicLinks.entries)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: _GoldIcon(
+                  entry.key == 'website' ? Icons.language : Icons.link,
+                ),
+                title: Text(
+                  entry.key == 'website'
+                      ? 'Website'
+                      : entry.key.replaceFirst(
+                          entry.key[0],
+                          entry.key[0].toUpperCase(),
+                        ),
+                ),
+                subtitle: Text(entry.value.host),
+                trailing: const Icon(Icons.open_in_new, size: 17),
+                onTap: () async {
+                  if (!await launchUrl(
+                        entry.value,
+                        mode: LaunchMode.externalApplication,
+                      ) &&
+                      context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Could not open this link.'),
+                      ),
+                    );
+                  }
+                },
+              ),
           ],
         ),
       ),
@@ -1400,7 +1817,6 @@ class _SectionPage extends StatelessWidget {
       title: switch (section) {
         EcosystemSection.notifications => 'Notifications',
         EcosystemSection.escrow => 'Escrow Contracts',
-        EcosystemSection.ongoing => 'Accepted requests',
         _ => 'Service requests',
       },
     ),
@@ -1667,87 +2083,6 @@ String _initials(String name) => name
     .map((part) => part.characters.first.toUpperCase())
     .join();
 
-final _categoryWords = RegExp('[a-z0-9]+');
-final _categorySuffix = RegExp(r'(ing|ers?|ed|s)$');
-
-bool _matchesCategory(ServiceCategory category, String query) {
-  final terms = _categoryWords.allMatches(query.toLowerCase());
-  final content = '${category.name} ${category.description ?? ''}'
-      .toLowerCase();
-  final words = _categoryWords
-      .allMatches(content)
-      .map((match) => match[0]!)
-      .toList();
-  return terms.isNotEmpty &&
-      terms.every((match) {
-        final word = match[0]!;
-        final stem = word.replaceFirst(_categorySuffix, '');
-        final prefix = stem.length >= 3 && word.length >= 5 ? stem : word;
-        return words.any((candidate) => candidate.startsWith(prefix));
-      });
-}
-
-class _CategoryPicker extends StatefulWidget {
-  const _CategoryPicker({required this.categories, required this.selected});
-
-  final List<ServiceCategory> categories;
-  final String selected;
-
-  @override
-  State<_CategoryPicker> createState() => _CategoryPickerState();
-}
-
-class _CategoryPickerState extends State<_CategoryPicker> {
-  String _query = '';
-
-  @override
-  Widget build(BuildContext context) {
-    final rows = _query.isEmpty
-        ? widget.categories
-        : widget.categories
-              .where((item) => _matchesCategory(item, _query))
-              .toList();
-    return FractionallySizedBox(
-      heightFactor: .78,
-      child: Padding(
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: TextField(
-                onChanged: (value) => setState(() => _query = value.trim()),
-                decoration: const InputDecoration(
-                  labelText: 'Find a category',
-                  prefixIcon: Icon(Icons.search),
-                ),
-              ),
-            ),
-            if (rows.isEmpty)
-              const ListTile(title: Text('No matching categories')),
-            Expanded(
-              child: ListView.builder(
-                itemCount: rows.length,
-                itemBuilder: (context, index) {
-                  final category = rows[index];
-                  return ListTile(
-                    leading: ServiceCategoryIcon(category),
-                    title: Text(category.name),
-                    selected: category.id == widget.selected,
-                    onTap: () => Navigator.pop(context, category),
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _CatalogActionButton extends StatelessWidget {
   const _CatalogActionButton({
     required this.label,
@@ -1780,9 +2115,10 @@ class _CatalogActionButton extends StatelessWidget {
 }
 
 class _ServiceLabels extends StatelessWidget {
-  const _ServiceLabels(this.service);
+  const _ServiceLabels(this.service, {this.showRating = true});
 
   final CatalogService service;
+  final bool showRating;
 
   @override
   Widget build(BuildContext context) {
@@ -1798,8 +2134,8 @@ class _ServiceLabels extends StatelessWidget {
       children: [
         if (service.status == 'approved') const _CatalogBadge('Approved'),
         if (type != null) _CatalogBadge(type),
-        if (service.averageRating case final rating?)
-          _CatalogBadge('★ ${rating.toStringAsFixed(1)}'),
+        if (showRating && service.averageRating != null)
+          _CatalogBadge('★ ${service.averageRating!.toStringAsFixed(1)}'),
       ],
     );
   }
@@ -1813,21 +2149,17 @@ class _CatalogBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) => DecoratedBox(
     decoration: BoxDecoration(
-      color: Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFF393122)
-          : const Color(0xFFF7E6BA),
+      color: dgeGold,
       borderRadius: BorderRadius.circular(10),
     ),
     child: Padding(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
       child: Text(
         label,
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-          color: Theme.of(context).brightness == Brightness.dark
-              ? dgeGold
-              : const Color(0xFF3A3021),
-          fontWeight: FontWeight.w700,
-        ),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: Theme.of(context).textTheme.labelSmall
+            ?.copyWith(color: Colors.white, fontWeight: FontWeight.w700),
       ),
     ),
   );

@@ -1,12 +1,17 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/widgets/dge_bottom_sheet.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../../../core/widgets/dge_app_bar.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../domain/ecosystem_repository.dart';
+import 'create_service_drawer.dart';
 import 'ecosystem_providers.dart';
 import 'posted_job_sheet.dart';
+import 'post_job_drawer.dart';
+import 'job_card.dart';
+import '../domain/job_location.dart';
 import 'job_contract_drawers.dart';
 
 class JobBoard extends ConsumerStatefulWidget {
@@ -37,8 +42,12 @@ class _JobBoardState extends ConsumerState<JobBoard> {
   }
 
   Future<void> _post() async {
-    final saved = await Navigator.of(context).push<bool>(
-      MaterialPageRoute<bool>(builder: (_) => const _ListingEditor()),
+    final saved = await showDgeBottomSheet<bool>(
+      context: context,
+      isDismissible: false,
+      enableDrag: false,
+      showDragHandle: false,
+      builder: (_) => const PostJobDrawer(),
     );
     if (!mounted || saved != true) return;
     ref.invalidate(postedJobsProvider);
@@ -72,19 +81,12 @@ class _JobBoardState extends ConsumerState<JobBoard> {
   }
 
   Future<void> _openJob(PostedJob job) async {
-    final sent = await showModalBottomSheet<bool>(
+    final sent = await showDgeBottomSheet<bool>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: true,
       builder: (_) => PostedJobDetailsSheet(
         preview: job,
         mine: widget.mine,
-        createService: (context) => Navigator.of(context).push<bool>(
-          MaterialPageRoute<bool>(
-            builder: (_) => const _ListingEditor(isService: true),
-          ),
-        ),
+        createService: openServiceEditor,
       ),
     );
     if (!mounted || sent != true) return;
@@ -254,45 +256,54 @@ class _JobBoardState extends ConsumerState<JobBoard> {
           ],
         ),
         for (final job in sorted)
-          _Surface(
-            child: InkWell(
-              onTap: () => _openJob(job),
-              borderRadius: BorderRadius.circular(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  PostedJobHero(job: job),
-                  const SizedBox(height: 10),
-                  Text(
-                    job.title,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
+          JobCardSurface(
+            onTap: () => _openJob(job),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 10,
+              children: [
+                PostedJobHero(job: job),
+                JobCardHeading(
+                  title: job.title,
+                  amount: jobBudget(context, job),
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 5,
+                  children: [
+                    JobCardStatus(
+                      label: jobPayment(job),
+                      icon: job.paymentMethod == 'cash'
+                          ? Icons.payments_outlined
+                          : Icons.lock_outline,
+                    ),
+                    if (job.bidCount case final count?)
+                      JobCardStatus(
+                        label: '$count bids',
+                        icon: Icons.people_outline,
+                      ),
+                  ],
+                ),
+                if (jobLocationLabel(job.description).isNotEmpty)
+                  Row(
+                    spacing: 5,
                     children: [
-                      Chip(label: Text(jobBudget(context, job))),
-                      Chip(label: Text(jobPayment(job))),
-                      if (job.bidCount case final count?)
-                        Chip(label: Text('$count bids')),
+                      const Icon(
+                        Icons.place_outlined,
+                        color: dgeGold,
+                        size: 16,
+                      ),
+                      Expanded(child: Text(jobLocationLabel(job.description))),
                     ],
                   ),
-                  Text(
-                    job.description,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      if (job.poster case final poster?)
-                        Text('Posted by @$poster'),
-                      Text(jobDate(context, job)),
-                    ],
-                  ),
-                ],
-              ),
+                if (jobDescription(job.description).isNotEmpty)
+                  JobCardNote(text: jobDescription(job.description)),
+                JobCardMetadata(
+                  name: job.poster,
+                  role: 'Posted by',
+                  date: jobDate(context, job),
+                ),
+              ],
             ),
           ),
       ],
@@ -310,16 +321,9 @@ class ServicesPortfolio extends ConsumerStatefulWidget {
 }
 
 class _ServicesPortfolioState extends ConsumerState<ServicesPortfolio> {
-  final _search = TextEditingController();
   String _statusFilter = '';
   int _offset = 0;
   int _tab = 0;
-
-  @override
-  void dispose() {
-    _search.dispose();
-    super.dispose();
-  }
 
   Future<void> _edit([OwnedService? service]) async {
     final saved = await openServiceEditor(context, original: service);
@@ -329,7 +333,9 @@ class _ServicesPortfolioState extends ConsumerState<ServicesPortfolio> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          service == null ? 'Service created.' : 'Service updated.',
+          service == null
+              ? 'Service submitted for review.'
+              : 'Service updated.',
         ),
       ),
     );
@@ -342,14 +348,17 @@ class _ServicesPortfolioState extends ConsumerState<ServicesPortfolio> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
           child: FilledButton.icon(
             onPressed: _edit,
             style: FilledButton.styleFrom(
               backgroundColor: dgeGold,
-              foregroundColor: const Color(0xFF211A0A),
+              foregroundColor: Colors.white,
+              minimumSize: const Size(0, 48),
+              shape: const StadiumBorder(),
+              textStyle: const TextStyle(fontWeight: FontWeight.w700),
             ),
-            icon: const Icon(Icons.add),
+            icon: const Icon(Icons.add, size: 20),
             label: const Text('Create New Service'),
           ),
         ),
@@ -358,6 +367,7 @@ class _ServicesPortfolioState extends ConsumerState<ServicesPortfolio> {
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
+              spacing: 6,
               children: [
                 for (final (index, title) in [
                   'My Services',
@@ -365,13 +375,10 @@ class _ServicesPortfolioState extends ConsumerState<ServicesPortfolio> {
                   'Submitted',
                   'Posted',
                 ].indexed)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      label: Text(title),
-                      selected: _tab == index,
-                      onSelected: (_) => setState(() => _tab = index),
-                    ),
+                  _PortfolioPill(
+                    label: title,
+                    selected: _tab == index,
+                    onTap: () => setState(() => _tab = index),
                   ),
               ],
             ),
@@ -405,11 +412,8 @@ class _ServicesPortfolioState extends ConsumerState<ServicesPortfolio> {
     );
   }
 
-  Future<void> _viewService(OwnedService listing) => showModalBottomSheet<void>(
+  Future<void> _viewService(OwnedService listing) => showDgeBottomSheet<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    showDragHandle: true,
     builder: (context) => SafeArea(
       top: false,
       child: ListView(
@@ -441,67 +445,89 @@ class _ServicesPortfolioState extends ConsumerState<ServicesPortfolio> {
   );
 
   Widget _portfolio(List<OwnedService> listings) {
+    final theme = Theme.of(context);
     final categories = ref.watch(categoriesProvider).value ?? const [];
-    final needle = _search.text.trim().toLowerCase();
     final filtered = listings.where(
-      (listing) =>
-          (_statusFilter.isEmpty || listing.status == _statusFilter) &&
-          (listing.service.name.toLowerCase().contains(needle) ||
-              listing.service.description.toLowerCase().contains(needle)),
+      (listing) => _statusFilter.isEmpty || listing.status == _statusFilter,
     );
+    final metricBorder = BorderSide(color: dgeGold.withValues(alpha: .24));
+    final metrics = [
+      ('Listed', listings.length),
+      ('Approved', listings.where((item) => item.status == 'approved').length),
+      (
+        'Pending',
+        listings.where((item) => item.status == 'pending_review').length,
+      ),
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _Surface(
-          child: Row(
-            children: [
-              for (final (label, count) in [
-                ('Listed', listings.length),
-                (
-                  'Approved',
-                  listings
-                      .where((listing) => listing.status == 'approved')
-                      .length,
-                ),
-                (
-                  'Pending',
-                  listings
-                      .where((listing) => listing.status == 'pending_review')
-                      .length,
-                ),
-              ])
-                Expanded(
-                  child: Column(
-                    children: [
-                      Text(label),
-                      Text(
-                        '$count',
-                        style: Theme.of(context).textTheme.titleLarge,
+        Card(
+          margin: const EdgeInsets.fromLTRB(4, 4, 4, 8),
+          elevation: 5,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: metricBorder,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 14),
+            child: Row(
+              children: [
+                for (final (index, (label, count)) in metrics.indexed)
+                  Expanded(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        border: index == 0
+                            ? null
+                            : BorderDirectional(start: metricBorder),
                       ),
-                    ],
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Column(
+                          spacing: 4,
+                          children: [
+                            Text(
+                              label,
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                            Text(
+                              '$count',
+                              style: theme.textTheme.headlineSmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 4),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            spacing: 6,
+            children: [
+              for (final status in [
+                '',
+                'approved',
+                'pending_review',
+                'draft',
+                'rejected',
+              ])
+                _PortfolioPill(
+                  label: status.isEmpty ? 'All' : _status(status),
+                  selected: _statusFilter == status,
+                  onTap: () => setState(() => _statusFilter = status),
                 ),
             ],
           ),
         ),
-        _input(_search, 'Search this page', onChanged: (_) => setState(() {})),
-        Wrap(
-          spacing: 6,
-          children: [
-            for (final status in [
-              '',
-              'approved',
-              'pending_review',
-              'draft',
-              'rejected',
-            ])
-              ChoiceChip(
-                label: Text(status.isEmpty ? 'All' : _status(status)),
-                selected: _statusFilter == status,
-                onSelected: (_) => setState(() => _statusFilter = status),
-              ),
-          ],
-        ),
+        const SizedBox(height: 4),
         if (filtered.isEmpty)
           const _EmptyPanel(
             icon: Icons.design_services_outlined,
@@ -544,11 +570,19 @@ class _ServicesPortfolioState extends ConsumerState<ServicesPortfolio> {
                   children: [
                     OutlinedButton.icon(
                       onPressed: () => _edit(listing),
+                      style: OutlinedButton.styleFrom(
+                        shape: const StadiumBorder(),
+                      ),
                       icon: const Icon(Icons.edit_outlined),
                       label: const Text('Edit'),
                     ),
                     FilledButton(
                       onPressed: () => _viewService(listing),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: dgeGold,
+                        foregroundColor: Colors.white,
+                        shape: const StadiumBorder(),
+                      ),
                       child: const Text('View Service'),
                     ),
                   ],
@@ -578,52 +612,84 @@ class _ServicesPortfolioState extends ConsumerState<ServicesPortfolio> {
   }
 }
 
+class _PortfolioPill extends StatelessWidget {
+  const _PortfolioPill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return ChoiceChip(
+      label: Text(label),
+      selected: selected,
+      onSelected: (_) => onTap(),
+      showCheckmark: false,
+      shape: const StadiumBorder(),
+      backgroundColor: colors.surface,
+      selectedColor: dgeGold,
+      side: selected
+          ? BorderSide.none
+          : BorderSide(color: colors.outlineVariant),
+      labelStyle: TextStyle(
+        color: selected ? Colors.white : colors.onSurface,
+        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+      ),
+    );
+  }
+}
+
 Future<bool?> openServiceEditor(
   BuildContext context, {
   OwnedService? original,
   String? categoryId,
-}) => Navigator.of(context).push<bool>(
-  MaterialPageRoute<bool>(
-    builder: (_) => _ListingEditor(
-      isService: true,
-      original: original,
-      initialCategoryId: categoryId,
+}) {
+  if (original == null) {
+    return showDgeBottomSheet<bool>(
+      context: context,
+      isDismissible: false,
+      enableDrag: false,
+      showDragHandle: false,
+      builder: (_) => CreateServiceDrawer(initialCategoryId: categoryId),
+    );
+  }
+  return Navigator.of(context).push<bool>(
+    MaterialPageRoute<bool>(
+      builder: (_) => _EditServicePage(original: original),
     ),
-  ),
-);
-
-class _ListingEditor extends ConsumerStatefulWidget {
-  const _ListingEditor({
-    this.isService = false,
-    this.original,
-    this.initialCategoryId,
-  });
-
-  final bool isService;
-  final OwnedService? original;
-  final String? initialCategoryId;
-
-  @override
-  ConsumerState<_ListingEditor> createState() => _ListingEditorState();
+  );
 }
 
-class _ListingEditorState extends ConsumerState<_ListingEditor> {
-  late final _name = TextEditingController(text: widget.original?.service.name);
+class _EditServicePage extends ConsumerStatefulWidget {
+  const _EditServicePage({required this.original});
+
+  final OwnedService original;
+
+  @override
+  ConsumerState<_EditServicePage> createState() => _EditServicePageState();
+}
+
+class _EditServicePageState extends ConsumerState<_EditServicePage> {
+  late final _name = TextEditingController(text: widget.original.service.name);
   late final _description = TextEditingController(
-    text: widget.original?.service.description,
+    text: widget.original.service.description,
   );
   late final _amount = TextEditingController(
-    text: widget.original == null ? '' : _price(widget.original!.service.price),
+    text: _price(widget.original.service.price),
   );
-  final _maximum = TextEditingController();
-  late String? _categoryId = widget.initialCategoryId;
-  late String _type = widget.original?.type ?? 'physical';
+  late String _type = widget.original.type;
   bool _busy = false;
   String? _message;
 
   @override
   void dispose() {
-    for (final controller in [_name, _description, _amount, _maximum]) {
+    for (final controller in [_name, _description, _amount]) {
       controller.dispose();
     }
     super.dispose();
@@ -636,18 +702,8 @@ class _ListingEditorState extends ConsumerState<_ListingEditor> {
     final name = _name.text.trim();
     final description = _description.text.trim();
     final amount = _cents(_amount.text.trim());
-    final maximum = _cents(_maximum.text.trim());
-    final category = _categoryId;
-    if (name.isEmpty ||
-        description.isEmpty ||
-        amount == null ||
-        (!widget.isService &&
-            (category == null || maximum == null || maximum < amount))) {
-      setState(() {
-        _message = widget.isService
-            ? 'Enter a name, description, and valid price.'
-            : 'Enter the job details and a valid budget range.';
-      });
+    if (name.isEmpty || description.isEmpty || amount == null) {
+      setState(() => _message = 'Enter a name, description, and valid price.');
       return;
     }
     FocusScope.of(context).unfocus();
@@ -656,28 +712,16 @@ class _ListingEditorState extends ConsumerState<_ListingEditor> {
       _message = null;
     });
     try {
-      final repository = ref.read(ecosystemRepositoryProvider);
-      if (widget.isService) {
-        await repository.saveService(
-          session.accessToken,
-          (
-            name: name,
-            description: description,
-            price: amount / 100,
-            type: _type,
-          ),
-          original: widget.original,
-          categoryId: category,
-        );
-      } else {
-        await repository.postJob(session.accessToken, (
-          title: name,
+      await ref.read(ecosystemRepositoryProvider).saveService(
+        session.accessToken,
+        (
+          name: name,
           description: description,
-          categoryId: category!,
-          minCents: amount,
-          maxCents: maximum!,
-        ));
-      }
+          price: amount / 100,
+          type: _type,
+        ),
+        original: widget.original,
+      );
       if (mounted) Navigator.of(context).pop(true);
     } on EcosystemFailure catch (error) {
       if (!mounted) return;
@@ -690,59 +734,30 @@ class _ListingEditorState extends ConsumerState<_ListingEditor> {
 
   @override
   Widget build(BuildContext context) {
-    final title = widget.isService
-        ? widget.original == null
-              ? 'Create Service'
-              : 'Edit Service'
-        : 'Post Job';
     return Scaffold(
-      appBar: DgeAppBar(title: title),
+      appBar: const DgeAppBar(title: 'Edit Service'),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          _input(
-            _name,
-            widget.isService ? 'Service name' : 'Job title',
-            enabled: !_busy,
-          ),
+          _input(_name, 'Service name', enabled: !_busy),
           _input(_description, 'Description', lines: 4, enabled: !_busy),
-          if (widget.isService)
-            DropdownButtonFormField<String>(
-              initialValue: _type,
-              decoration: const InputDecoration(labelText: 'Service type'),
-              onChanged: _busy
-                  ? null
-                  : (value) => setState(() => _type = value!),
-              items: [
-                for (final type in ['physical', 'online', 'hybrid'])
-                  DropdownMenuItem(value: type, child: Text(_status(type))),
-              ],
-            )
-          else
-            _CategoryPicker(
-              value: _categoryId,
-              onChanged: _busy
-                  ? null
-                  : (value) => setState(() => _categoryId = value),
-            ),
-          _input(
-            _amount,
-            widget.isService ? 'Price' : 'Minimum budget',
-            numeric: true,
-            enabled: !_busy,
+          DropdownButtonFormField<String>(
+            initialValue: _type,
+            decoration: const InputDecoration(labelText: 'Service type'),
+            onChanged: _busy ? null : (value) => setState(() => _type = value!),
+            items: [
+              for (final type in ['physical', 'online', 'hybrid'])
+                DropdownMenuItem(value: type, child: Text(_status(type))),
+            ],
           ),
-          if (!widget.isService)
-            _input(_maximum, 'Maximum budget', numeric: true, enabled: !_busy),
+          _input(_amount, 'Price', numeric: true, enabled: !_busy),
           if (_message case final message?)
             Semantics(liveRegion: true, child: Text(message)),
           const SizedBox(height: 12),
           FilledButton(
             style: goldLoadingStyle(loading: _busy),
             onPressed: _busy ? null : _submit,
-            child: ButtonLoadingLabel(
-              loading: _busy,
-              label: widget.isService ? 'Save service' : 'Publish job',
-            ),
+            child: ButtonLoadingLabel(loading: _busy, label: 'Save service'),
           ),
         ],
       ),
@@ -813,7 +828,7 @@ class _PageIntro extends StatelessWidget {
         onPressed: onPressed,
         style: FilledButton.styleFrom(
           backgroundColor: dgeGold,
-          foregroundColor: const Color(0xFF211A0A),
+          foregroundColor: Colors.white,
         ),
         icon: const Icon(Icons.add, size: 18),
         label: Text(button),
