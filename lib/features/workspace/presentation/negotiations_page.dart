@@ -1,10 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show FutureProviderFamily;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../app/theme/app_theme.dart';
 import '../../../core/widgets/dge_app_bar.dart';
+import '../../../core/widgets/dge_bottom_sheet.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../ecosystem/presentation/job_card.dart';
 import '../../ecosystem/presentation/job_contract_drawers.dart';
@@ -53,35 +57,61 @@ final StreamProvider<String> _offerUpdates = StreamProvider.autoDispose((ref) {
   );
 });
 
-enum _OfferFilter { all, incoming, outgoing }
+enum _OfferFilter { outgoing, incoming }
 
-final FutureProvider<Map<String, String>> _acceptedEscrowIds =
-    FutureProvider.autoDispose<Map<String, String>>((ref) async {
+typedef _LinkedEscrow = ({String id, String? status});
+
+final FutureProvider<Map<String, _LinkedEscrow>> _acceptedEscrows =
+    FutureProvider.autoDispose<Map<String, _LinkedEscrow>>((ref) async {
       final rows = await ref
           .watch(workspaceApiProvider)
           .list('escrow/escrows/');
       return {
         for (final row in rows)
-          ?field(row, 'payment_negotiation_id'): ?field(row, 'id'),
+          if (field(row, 'payment_negotiation_id') case final offer?)
+            if (field(row, 'id') case final escrow?)
+              offer: (id: escrow, status: field(row, 'status')),
       };
     }, retry: (_, _) => null);
 
+final FutureProviderFamily<String?, String> _postedJobTitle = FutureProvider
+    .autoDispose
+    .family<String?, String>((ref, id) async {
+      final job = await ref
+          .watch(workspaceApiProvider)
+          .readOptional('posted_jobs/${Uri.encodeComponent(id)}');
+      return field(job, 'title');
+    }, retry: (_, _) => null);
+
 class NegotiationsPage extends ConsumerStatefulWidget {
-  const NegotiationsPage({this.acceptedOnly = false, super.key});
+  const NegotiationsPage({
+    this.acceptedOnly = false,
+    this.navigation,
+    this.onBrowseJobs,
+    super.key,
+  });
 
   final bool acceptedOnly;
+  final Widget? navigation;
+  final VoidCallback? onBrowseJobs;
 
   @override
   ConsumerState<NegotiationsPage> createState() => _NegotiationsPageState();
 }
 
 class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
-  _OfferFilter _filter = _OfferFilter.all;
+  _OfferFilter _filter = _OfferFilter.outgoing;
   var _busy = false;
 
-  String _title(WorkspaceRow row) =>
-      field(objectField(row, 'services'), 'name') ??
-      (field(row, 'posted_job_id') == null ? 'Service offer' : 'Job bid');
+  String _title(WorkspaceRow row) {
+    if (field(row, 'posted_job_id') case final id?) {
+      return field(objectField(row, 'posted_job'), 'title') ??
+          ref.watch(_postedJobTitle(id)).value ??
+          field(objectField(row, 'services'), 'name') ??
+          'Job bid';
+    }
+    return field(objectField(row, 'services'), 'name') ?? 'Service offer';
+  }
 
   String? _direction(WorkspaceRow row, String? user) {
     if (user != null && user == field(row, 'receiver_id')) return 'incoming';
@@ -94,8 +124,11 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
     'username',
   );
 
-  String _price(WorkspaceRow row) =>
-      workspaceAmount(row['proposed_price_cents'], currency: 'NGN');
+  void _selectFilter(_OfferFilter filter) {
+    if (_filter == filter) return;
+    unawaited(HapticFeedback.lightImpact());
+    setState(() => _filter = filter);
+  }
 
   Future<void> _chat(String offerId, String recipient, String title) async {
     final api = ref.read(workspaceApiProvider);
@@ -128,14 +161,15 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
       if (id == null) {
         throw const WorkspaceFailure('Could not open the offer conversation.');
       }
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute<void>(
-          builder: (_) => WorkspaceConversation(
-            id: id,
-            title: title,
-            listenForUpdates: true,
-          ),
-        ),
+      await WorkspaceConversation.open(
+        context,
+        id: id,
+        title: title,
+        metadata:
+            objectField(conversation, 'metadataInfo') ??
+            {'negotiation_id': offerId},
+        showPartnerName: true,
+        listenForUpdates: true,
       );
     } on WorkspaceFailure catch (error) {
       if (mounted) {
@@ -151,8 +185,10 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
     BuildContext context,
     WidgetRef ref,
     WorkspaceRow row,
-    String? user,
-  ) async {
+    String? user, {
+    required String title,
+    _LinkedEscrow? escrow,
+  }) async {
     if (_busy) return;
     final direction = _direction(row, user);
     final id = field(row, 'id');
@@ -172,62 +208,126 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
         user != null &&
         user == field(row, 'receiver_id') &&
         status == 'pending';
-    final update = await workspaceDrawer<String>(
-      context,
-      WorkspaceDrawer(
-        title: status == 'accepted' ? 'Accepted Offer' : 'Offer Details',
+    final serviceOwner = field(objectField(row, 'services'), 'user_id');
+    final otherRole = recipient == serviceOwner && recipient != null
+        ? 'Provider'
+        : serviceOwner != null || direction == 'incoming'
+        ? 'Client'
+        : null;
+    final messageLabel = otherRole == null
+        ? 'Message About Offer'
+        : 'Message $otherRole';
+    unawaited(HapticFeedback.lightImpact());
+    final update = await showDgeBottomSheet<String>(
+      context: context,
+      useRootNavigator: true,
+      builder: (sheetContext) => WorkspaceDrawer(
+        title: widget.acceptedOnly && status == 'accepted'
+            ? 'Accepted Offer'
+            : 'Negotiation Breakdown',
         children: [
-          Card(
-            color: const Color(0xFFF5F5F5),
-            child: ListTile(
-              leading: Icon(
-                status == 'accepted'
-                    ? Icons.check_circle_outline
-                    : Icons.handshake_outlined,
-              ),
-              title: Text(_title(row)),
-              subtitle: Text(
-                '${status == 'accepted' ? 'Agreed' : 'Proposed'} price',
-              ),
-              trailing: Text(_price(row)),
+          JobCardSurface(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 8,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 8,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: Theme.of(sheetContext).textTheme.titleMedium,
+                      ),
+                    ),
+                    Flexible(
+                      child: Align(
+                        alignment: AlignmentDirectional.topEnd,
+                        child: _OfferStatus(status),
+                      ),
+                    ),
+                  ],
+                ),
+                Text(status == 'accepted' ? 'Agreed price' : 'Proposed price'),
+                Text(
+                  _negotiationAmount(sheetContext, row['proposed_price_cents']),
+                  style: Theme.of(sheetContext).textTheme.headlineSmall,
+                ),
+                if (_counterparty(row, direction) case final person?)
+                  JobCardMetadata(
+                    name: person,
+                    role: otherRole ?? 'Counterparty',
+                    date: null,
+                  ),
+                if (field(row, 'message') case final note?
+                    when note.trim().isNotEmpty)
+                  JobCardNote(text: note),
+                if (_paymentLabel(row) case final payment?)
+                  Row(
+                    spacing: 6,
+                    children: [
+                      Icon(
+                        field(row, 'payment_method') == 'platform'
+                            ? Icons.lock_outline
+                            : Icons.payments_outlined,
+                        color: dgeGold,
+                        size: 16,
+                      ),
+                      Flexible(child: Text(payment)),
+                    ],
+                  ),
+              ],
             ),
           ),
-          Align(alignment: Alignment.centerLeft, child: _OfferStatus(status)),
-
-          if (_counterparty(row, direction) case final person?)
-            ListTile(
-              leading: const Icon(Icons.person_outline),
-              title: Text(person),
-              subtitle: Text(direction == 'incoming' ? 'From' : 'To'),
-            ),
-          if (field(row, 'payment_method') case final method?)
-            ListTile(
-              leading: const Icon(Icons.payments_outlined),
-              title: Text(switch (method) {
-                'platform' => 'Platform wallet',
-                'cash' => 'Cash',
-                _ => workspaceStatus(method),
-              }),
-            ),
-          if (field(row, 'message') case final message?)
-            Padding(padding: const EdgeInsets.all(12), child: Text(message)),
-          if (canChat)
-            OutlinedButton.icon(
-              onPressed: () => Navigator.pop(context, 'chat'),
-              icon: const Icon(Icons.chat_bubble_outline),
-              label: const Text('Message About Offer'),
+          if (status == 'accepted')
+            _NegotiationProgress(active: escrow?.status == 'held'),
+          const SizedBox(height: 12),
+          if (canChat || escrow != null)
+            Row(
+              spacing: 8,
+              children: [
+                if (escrow != null)
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(sheetContext, 'escrow'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFFF3F1EC),
+                        foregroundColor: const Color(0xFF18181B),
+                        minimumSize: const Size(0, 48),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      child: const Text(
+                        'View Contract',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ),
+                if (canChat)
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () => Navigator.pop(sheetContext, 'chat'),
+                      style: _negotiationActionStyle(),
+                      icon: const Icon(Icons.chat_bubble_outline, size: 16),
+                      label: Text(messageLabel, textAlign: TextAlign.center),
+                    ),
+                  ),
+              ],
             ),
           if (eligible) ...[
             FilledButton(
-              onPressed: () => Navigator.pop(context, 'accepted'),
+              onPressed: () => Navigator.pop(sheetContext, 'accepted'),
               child: const Text('Accept Offer'),
             ),
             OutlinedButton(
-              onPressed: () => Navigator.pop(context, 'countered'),
+              onPressed: () => Navigator.pop(sheetContext, 'countered'),
               child: const Text('Make Counteroffer'),
             ),
             TextButton(
-              onPressed: () => Navigator.pop(context, 'rejected'),
+              onPressed: () => Navigator.pop(sheetContext, 'rejected'),
               child: const Text('Decline Offer'),
             ),
           ],
@@ -235,8 +335,12 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
       ),
     );
     if (!context.mounted || update == null) return;
+    if (update == 'escrow' && escrow != null) {
+      await openJobContractDetails(context, escrow.id);
+      return;
+    }
     if (update == 'chat' && canChat) {
-      await _chat(id, recipient, _title(row));
+      await _chat(id, recipient, title);
       return;
     }
     if (!eligible) return;
@@ -271,7 +375,7 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
       return;
     }
     final accepting = update == 'accepted';
-    final serviceOwner = field(objectField(row, 'services'), 'user_id');
+    final amount = _negotiationAmount(context, row['proposed_price_cents']);
     final buyerCanChoose =
         accepting &&
         (field(row, 'posted_job_id') != null ||
@@ -281,7 +385,7 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
     final saved = await workspaceDrawer<bool>(
       context,
       WorkspaceForm(
-        title: accepting ? 'Accept Offer · ${_price(row)}' : 'Decline Offer',
+        title: accepting ? 'Accept Offer · $amount' : 'Decline Offer',
         fields: [if (buyerCanChoose) 'Payment method'],
         choices: const {
           'Payment method': ['Platform wallet', 'Cash'],
@@ -310,6 +414,7 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
     );
     if (!context.mounted || saved != true) return;
     ref.invalidate(_offers);
+    if (accepting) ref.invalidate(_acceptedEscrows);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(accepting ? 'Offer accepted.' : 'Offer declined.'),
@@ -322,120 +427,279 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
     ref.listen(_offerUpdates, (_, event) {
       if (event is AsyncData<String>) {
         ref.invalidate(_offers);
-        if (widget.acceptedOnly) ref.invalidate(_acceptedEscrowIds);
+        ref.invalidate(_acceptedEscrows);
       }
     });
     if (widget.acceptedOnly) {
       final offers = ref.watch(_offers);
       final hasAccepted = offers.value?.rows.any(_isAccepted) ?? false;
-      final escrowIds = hasAccepted
-          ? ref.watch(_acceptedEscrowIds).value
-          : null;
+      final escrows = hasAccepted ? ref.watch(_acceptedEscrows).value : null;
       return Theme(
         data: AppTheme.light,
         child: Builder(
-          builder: (context) =>
-              _accepted(context, offers, escrowIds ?? const {}),
+          builder: (context) => _accepted(context, offers, escrows ?? const {}),
         ),
       );
     }
-    return WorkspacePage(
-      title: 'Negotiations',
-      body: ref
-          .watch(_offers)
-          .when(
-            loading: () => const Center(child: CircularProgressIndicator()),
-            error: (error, _) =>
-                WorkspaceError(error, () => ref.invalidate(_offers)),
-            data: (result) {
-              final rows = result.rows.where(
-                (row) =>
-                    _filter == _OfferFilter.all ||
-                    _direction(row, result.user) == _filter.name,
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final offers = ref.watch(_offers);
+    final escrows = offers.value?.rows.any(_isAccepted) == true
+        ? ref.watch(_acceptedEscrows).value ?? const <String, _LinkedEscrow>{}
+        : const <String, _LinkedEscrow>{};
+    return Scaffold(
+      backgroundColor: dark ? const Color(0xFF141414) : const Color(0xFFF8F7F4),
+      appBar: DgeAppBar(
+        title: 'Negotiations',
+        backgroundColor: dark ? const Color(0xFF1D1D1D) : Colors.white,
+        actions: [
+          if (widget.onBrowseJobs case final browse?)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(end: 12),
+              child: FilledButton.icon(
+                onPressed: browse,
+                style: _negotiationActionStyle().copyWith(
+                  minimumSize: const WidgetStatePropertyAll(Size(0, 34)),
+                  padding: const WidgetStatePropertyAll(
+                    EdgeInsets.symmetric(horizontal: 12),
+                  ),
+                  textStyle: const WidgetStatePropertyAll(
+                    TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: const WidgetStatePropertyAll(StadiumBorder()),
+                ),
+                icon: const Icon(Icons.add, size: 16),
+                label: const Text('Apply Job'),
+              ),
+            ),
+        ],
+      ),
+      bottomNavigationBar: widget.navigation,
+      body: offers.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (error, _) =>
+            WorkspaceError(error, () => ref.invalidate(_offers)),
+        data: (result) {
+          final incoming = result.rows
+              .where((row) => _direction(row, result.user) == 'incoming')
+              .toList();
+          final outgoing = result.rows
+              .where((row) => _direction(row, result.user) == 'outgoing')
+              .toList();
+          final rows = _filter == _OfferFilter.incoming ? incoming : outgoing;
+          final activeValue = outgoing
+              .where(
+                (row) => const {
+                  'pending',
+                  'countered',
+                }.contains(field(row, 'status')?.toLowerCase()),
+              )
+              .fold(
+                0,
+                (total, row) =>
+                    total +
+                    switch (row['proposed_price_cents']) {
+                      final int cents => cents,
+                      _ => 0,
+                    },
               );
-              return RefreshIndicator(
-                onRefresh: () async {
-                  try {
-                    ref.invalidate(_offers);
-                    await ref.read(_offers.future);
-                  } on WorkspaceFailure {
-                    // The provider exposes the failure and retry action.
-                  }
-                },
-                child: ListView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.all(16),
-                  children: [
-                    Text(
-                      'Offers & Proposals',
-                      style: Theme.of(context).textTheme.headlineSmall,
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
+          final accepted = [...incoming, ...outgoing].where(_isAccepted).length;
+          return RefreshIndicator(
+            onRefresh: () async {
+              ref.invalidate(_acceptedEscrows);
+              ref.invalidate(_offers);
+              try {
+                await ref.read(_offers.future);
+              } on WorkspaceFailure {
+                // The provider exposes the failure and retry action.
+              }
+            },
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(16),
+              children: [
+                Text(
+                  'Track active offers & agreements',
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 10),
+                JobCardSurface(
+                  child: IntrinsicHeight(
+                    child: Row(
                       spacing: 8,
                       children: [
-                        for (final filter in _OfferFilter.values)
-                          ChoiceChip(
-                            label: Text(switch (filter) {
-                              _OfferFilter.all => 'All',
-                              _OfferFilter.incoming => 'Incoming Offers',
-                              _OfferFilter.outgoing => 'Outgoing',
-                            }),
-                            selected: _filter == filter,
-                            onSelected: (_) => setState(() => _filter = filter),
+                        _NegotiationMetric(
+                          label: 'Active proposals',
+                          value: _negotiationAmount(context, activeValue),
+                        ),
+                        _NegotiationMetricDivider(dark: dark),
+                        _NegotiationMetric(
+                          label: 'Incoming offers',
+                          value: '${incoming.length}',
+                        ),
+                        _NegotiationMetricDivider(dark: dark),
+                        _NegotiationMetric(
+                          label: 'Completed deals',
+                          value: '$accepted',
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                _NegotiationTabs(
+                  selected: _filter,
+                  outgoing: outgoing.length,
+                  incoming: incoming.length,
+                  onSelected: _selectFilter,
+                ),
+                const SizedBox(height: 8),
+                if (_busy) const LinearProgressIndicator(),
+                if (rows.isEmpty)
+                  JobCardSurface(
+                    child: Column(
+                      spacing: 8,
+                      children: [
+                        const Icon(
+                          Icons.handshake_outlined,
+                          color: dgeGold,
+                          size: 34,
+                        ),
+                        Text(
+                          _filter == _OfferFilter.incoming
+                              ? 'No Incoming Offers'
+                              : 'No Outgoing Negotiations',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.titleMedium,
+                        ),
+                        if (_filter == _OfferFilter.outgoing &&
+                            widget.onBrowseJobs != null)
+                          FilledButton.icon(
+                            onPressed: widget.onBrowseJobs,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: dark
+                                  ? dgeGold.withValues(alpha: .18)
+                                  : const Color(0xFFFDF6E3),
+                              foregroundColor: dark
+                                  ? const Color(0xFFF3D786)
+                                  : const Color(0xFF92660A),
+                            ),
+                            iconAlignment: IconAlignment.end,
+                            icon: const Icon(Icons.arrow_forward, size: 16),
+                            label: const Text('Browse Open Jobs'),
                           ),
                       ],
                     ),
-                    if (_busy) const LinearProgressIndicator(),
-                    if (rows.isEmpty)
-                      ListTile(
-                        leading: const Icon(Icons.handshake_outlined),
-                        title: Text(switch (_filter) {
-                          _OfferFilter.all => 'No negotiations yet.',
-                          _OfferFilter.incoming => 'No incoming offers.',
-                          _OfferFilter.outgoing => 'No outgoing proposals.',
-                        }),
-                      ),
-                    for (final row in rows)
-                      Card(
-                        child: ListTile(
-                          leading: Icon(
-                            _direction(row, result.user) == 'incoming'
-                                ? Icons.call_received
-                                : Icons.call_made,
-                          ),
-                          title: Text(_title(row)),
-                          subtitle: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              if (_counterparty(
-                                    row,
-                                    _direction(row, result.user),
-                                  )
-                                  case final person?)
-                                Text(person),
-                              Text(_price(row)),
-                              _OfferStatus(field(row, 'status')),
-                            ],
-                          ),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: _busy
-                              ? null
-                              : () => _open(context, ref, row, result.user),
+                  ),
+                for (final row in rows)
+                  _offerCard(
+                    context,
+                    row,
+                    result.user,
+                    escrows[field(row, 'id')],
+                  ),
+                const Padding(
+                  padding: EdgeInsets.all(8),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    spacing: 6,
+                    children: [
+                      Icon(Icons.lock_outline, color: dgeGold, size: 16),
+                      Flexible(
+                        child: Text(
+                          'Platform Escrow protects eligible agreements',
+                          textAlign: TextAlign.center,
                         ),
                       ),
-                  ],
+                    ],
+                  ),
                 ),
-              );
-            },
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _offerCard(
+    BuildContext context,
+    WorkspaceRow row,
+    String? user,
+    _LinkedEscrow? escrow,
+  ) {
+    final title = _title(row);
+    final theme = Theme.of(context);
+    final date = _offerDate(row)?.toLocal();
+    final format = MaterialLocalizations.of(context);
+    final footer = [
+      ?_paymentLabel(row),
+      if (date != null)
+        '${format.formatShortMonthDay(date)}, ${format.formatYear(date)}',
+    ];
+    void open() => _open(context, ref, row, user, title: title, escrow: escrow);
+    return JobCardSurface(
+      onTap: _busy ? null : open,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 8,
+            children: [
+              Expanded(child: Text(title, style: theme.textTheme.titleMedium)),
+              Flexible(
+                child: Align(
+                  alignment: AlignmentDirectional.topEnd,
+                  child: _OfferStatus(field(row, 'status')),
+                ),
+              ),
+            ],
           ),
+          Text(
+            _negotiationAmount(context, row['proposed_price_cents']),
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          if (field(row, 'message') case final note?
+              when note.trim().isNotEmpty)
+            JobCardNote(text: note),
+          if (footer.isNotEmpty)
+            Divider(
+              height: 1,
+              thickness: 1,
+              color: theme.brightness == Brightness.dark
+                  ? const Color(0xFF393733)
+                  : const Color(0xFFF1EFEA),
+            ),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  footer.join(' • '),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              IconButton(
+                onPressed: _busy ? null : open,
+                tooltip: 'Negotiation details',
+                icon: const Icon(Icons.chevron_right, color: dgeGold),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
   Widget _accepted(
     BuildContext context,
     AsyncValue<_OfferFeed> offers,
-    Map<String, String> escrowIds,
+    Map<String, _LinkedEscrow> escrows,
   ) {
     return Scaffold(
       backgroundColor: const Color(0xFFF8F7F4),
@@ -457,7 +721,7 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
             );
           return RefreshIndicator(
             onRefresh: () async {
-              ref.invalidate(_acceptedEscrowIds);
+              ref.invalidate(_acceptedEscrows);
               try {
                 ref.invalidate(_offers);
                 await ref.read(_offers.future);
@@ -486,7 +750,7 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
                     ),
                   ),
                   for (final row in rows)
-                    _acceptedCard(context, row, result.user, escrowIds),
+                    _acceptedCard(context, row, result.user, escrows),
                 ],
               ],
             ),
@@ -500,7 +764,7 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
     BuildContext context,
     WorkspaceRow row,
     String? viewer,
-    Map<String, String> escrowIds,
+    Map<String, _LinkedEscrow> escrows,
   ) {
     final direction = _direction(row, viewer);
     final participant = viewer == null ? null : _counterparty(row, direction);
@@ -520,7 +784,8 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
             format.formatShortMonthDay(date),
             format.formatTimeOfDay(TimeOfDay.fromDateTime(date)),
           ].join(', ');
-    final escrowId = escrowIds[field(row, 'id')];
+    final escrowId = escrows[field(row, 'id')]?.id;
+    final title = _title(row);
     final theme = Theme.of(context);
     final amount = row['proposed_price_cents'];
     return JobCardSurface(
@@ -528,7 +793,7 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
           ? null
           : escrowId != null
           ? () => openJobContractDetails(context, escrowId)
-          : () => _open(context, ref, row, viewer),
+          : () => _open(context, ref, row, viewer, title: title),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 10,
@@ -540,7 +805,7 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
               Expanded(
                 flex: 3,
                 child: Text(
-                  _title(row),
+                  title,
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w700,
                     color: const Color(0xFF18181B),
@@ -558,8 +823,7 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
           ),
           if (amount is int && amount >= 0)
             Text(
-              'NGN ${format.formatDecimal(amount ~/ 100)}.'
-              '${(amount % 100).toString().padLeft(2, '0')}',
+              _negotiationAmount(context, amount),
               style: theme.textTheme.titleSmall?.copyWith(
                 color: const Color(0xFF18181B),
               ),
@@ -636,8 +900,8 @@ class _OfferStatus extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final normalized = status?.toLowerCase();
+    if (normalized == 'accepted') return const _AcceptedBadge();
     final (background, foreground) = switch (normalized) {
-      'accepted' => (colors.secondaryContainer, colors.onSecondaryContainer),
       'rejected' => (colors.errorContainer, colors.onErrorContainer),
       'pending' => (dgeGold, Colors.white),
       _ => (colors.surfaceContainerHighest, colors.onSurface),
@@ -658,6 +922,266 @@ class _OfferStatus extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+String _negotiationAmount(BuildContext context, Object? cents) {
+  if (cents is! int) return 'Amount unavailable';
+  final amount = cents.abs();
+  final whole = MaterialLocalizations.of(context).formatDecimal(amount ~/ 100);
+  final fraction = (amount % 100).toString().padLeft(2, '0');
+  return 'NGN ${cents < 0 ? '−' : ''}$whole.$fraction';
+}
+
+String? _paymentLabel(WorkspaceRow row) =>
+    switch (field(row, 'payment_method')) {
+      'platform' => 'Platform Escrow',
+      'cash' => 'Offline cash',
+      final String method => workspaceStatus(method),
+      null => null,
+    };
+
+ButtonStyle _negotiationActionStyle() => FilledButton.styleFrom(
+  backgroundColor: dgeGold,
+  foregroundColor: Colors.white,
+  minimumSize: const Size(0, 48),
+  padding: const EdgeInsets.symmetric(horizontal: 10),
+  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+);
+
+class _NegotiationMetric extends StatelessWidget {
+  const _NegotiationMetric({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Expanded(
+      child: Column(
+        spacing: 4,
+        children: [
+          Text(
+            label,
+            style: theme.textTheme.labelSmall,
+            textAlign: TextAlign.center,
+          ),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NegotiationMetricDivider extends StatelessWidget {
+  const _NegotiationMetricDivider({required this.dark});
+
+  final bool dark;
+
+  @override
+  Widget build(BuildContext context) => VerticalDivider(
+    width: 1,
+    thickness: 1,
+    color: dark ? const Color(0xFF393733) : const Color(0xFFF1EFEA),
+  );
+}
+
+class _NegotiationTabs extends StatelessWidget {
+  const _NegotiationTabs({
+    required this.selected,
+    required this.outgoing,
+    required this.incoming,
+    required this.onSelected,
+  });
+
+  final _OfferFilter selected;
+  final int outgoing;
+  final int incoming;
+  final ValueChanged<_OfferFilter> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: dark ? const Color(0xFF302D27) : const Color(0xFFEFECE6),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: AnimatedAlign(
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 180),
+                curve: Curves.easeOut,
+                alignment: selected == _OfferFilter.outgoing
+                    ? AlignmentDirectional.centerStart
+                    : AlignmentDirectional.centerEnd,
+                child: FractionallySizedBox(
+                  widthFactor: .5,
+                  heightFactor: 1,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: dgeGold,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Row(
+              children: [
+                for (final (filter, label) in [
+                  (_OfferFilter.outgoing, 'Outgoing Proposals ($outgoing)'),
+                  (_OfferFilter.incoming, 'Incoming Offers ($incoming)'),
+                ])
+                  Expanded(
+                    child: Semantics(
+                      button: true,
+                      selected: selected == filter,
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: InkWell(
+                          onTap: () => onSelected(filter),
+                          borderRadius: BorderRadius.circular(8),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 40),
+                            child: Center(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                ),
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    label,
+                                    style: theme.textTheme.labelMedium
+                                        ?.copyWith(
+                                          color: selected == filter
+                                              ? Colors.white
+                                              : theme
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
+                                        ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _NegotiationProgress extends StatelessWidget {
+  const _NegotiationProgress({required this.active});
+
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final halo = Color.alphaBlend(dgeGold.withValues(alpha: .18), Colors.white);
+    const pending = Color(0xFFECE8E1);
+
+    Widget connector(int between) {
+      if (between < 0 || between > 1) {
+        return const Expanded(child: SizedBox.shrink());
+      }
+      return Expanded(
+        child: Divider(
+          height: 2,
+          thickness: 2,
+          color: between == 0 || active ? dgeGold : pending,
+        ),
+      );
+    }
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final (index, label) in [
+          'Submitted',
+          'Accepted',
+          'Active',
+        ].indexed)
+          Expanded(
+            child: Semantics(
+              label: switch (index) {
+                2 => '$label, ${active ? 'current stage' : 'upcoming'}',
+                _ => '$label, complete',
+              },
+              excludeSemantics: true,
+              child: Column(
+                spacing: 6,
+                children: [
+                  Row(
+                    children: [
+                      connector(index - 1),
+                      SizedBox.square(
+                        dimension: 16,
+                        child: Center(
+                          child: index < 2
+                              ? const CircleAvatar(
+                                  radius: 6,
+                                  backgroundColor: dgeGold,
+                                  child: Icon(
+                                    Icons.check,
+                                    size: 9,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : active
+                              ? CircleAvatar(
+                                  radius: 8,
+                                  backgroundColor: halo,
+                                  child: const CircleAvatar(
+                                    radius: 4,
+                                    backgroundColor: dgeGold,
+                                  ),
+                                )
+                              : const CircleAvatar(
+                                  radius: 6,
+                                  backgroundColor: pending,
+                                ),
+                        ),
+                      ),
+                      connector(index),
+                    ],
+                  ),
+                  Text(
+                    label,
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.labelSmall,
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

@@ -8,9 +8,29 @@ import '../../../core/widgets/dge_app_bar.dart';
 import '../../../core/widgets/dge_drawer_handle.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../../auth/presentation/auth_controller.dart';
+import '../../workspace/data/workspace_api.dart';
+import '../../workspace/presentation/inbox_page.dart';
+import '../../workspace/presentation/workspace_ui.dart';
 import '../domain/ecosystem_repository.dart';
 import 'ecosystem_providers.dart';
 import 'job_card.dart';
+
+final Color _escrowGoldTint = Color.alphaBlend(
+  dgeGold.withValues(alpha: .12),
+  Colors.white,
+);
+final Color _escrowGoldBorder = Color.alphaBlend(
+  dgeGold.withValues(alpha: .30),
+  Colors.white,
+);
+final Color _escrowGoldInk = Color.alphaBlend(
+  dgeGold.withValues(alpha: .62),
+  Colors.black,
+);
+final Color _escrowGoldOnDark = Color.alphaBlend(
+  dgeGold.withValues(alpha: .66),
+  Colors.white,
+);
 
 class JobContractsList extends ConsumerWidget {
   const JobContractsList({
@@ -94,11 +114,18 @@ class _EscrowContractsHub extends ConsumerStatefulWidget {
 }
 
 class _EscrowContractsHubState extends ConsumerState<_EscrowContractsHub> {
-  static const _filters = ['all', 'held', 'released', 'refunded', 'disputed'];
+  static const _filters = {
+    'all': 'All Contracts',
+    'held': 'Held',
+    'released': 'Released',
+    'refunded': 'Refunded',
+    'disputed': 'Disputed',
+  };
   String _filter = 'all';
 
   @override
   Widget build(BuildContext context) {
+    final viewer = ref.watch(currentUserIdProvider).value;
     final theme = Theme.of(context);
     return ref
         .watch(jobContractsProvider)
@@ -107,19 +134,26 @@ class _EscrowContractsHubState extends ConsumerState<_EscrowContractsHub> {
           error: (error, _) =>
               _Failure(error, () => ref.invalidate(jobContractsProvider)),
           data: (items) {
+            final visible = items.where(
+              (job) => _filter == 'all' || job.status == _filter,
+            );
             final held = items.where((job) => job.status == 'held');
+            final counts = <String, int>{'all': items.length};
+            for (final job in items) {
+              counts.update(
+                job.status,
+                (count) => count + 1,
+                ifAbsent: () => 1,
+              );
+            }
             final totals = <String, int>{};
             for (final job in held) {
-              final currency = job.currency ?? 'NGN';
               totals.update(
-                currency,
+                job.currency ?? 'NGN',
                 (value) => value + job.amountCents,
                 ifAbsent: () => job.amountCents,
               );
             }
-            final visible = items.where(
-              (job) => _filter == 'all' || job.status.toLowerCase() == _filter,
-            );
             return RefreshIndicator(
               onRefresh: () async {
                 ref.invalidate(jobContractsProvider);
@@ -133,70 +167,68 @@ class _EscrowContractsHubState extends ConsumerState<_EscrowContractsHub> {
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.all(16),
                 children: [
-                  Card(
-                    color: theme.brightness == Brightness.dark
-                        ? const Color(0xFF242424)
-                        : Colors.white,
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            leading: const Icon(Icons.verified_user_outlined),
-                            title: const Text('Smart Escrow'),
-                            subtitle: Text('${held.length} held contracts'),
-                          ),
-                          for (final entry in totals.entries)
-                            Text(
-                              _money(context, entry.value, entry.key),
-                              style: theme.textTheme.headlineSmall,
-                            ),
-                        ],
-                      ),
-                    ),
+                  _EscrowBalanceBanner(
+                    totals: totals,
+                    activeCount: counts['held'] ?? 0,
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 14),
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     child: Row(
+                      spacing: 8,
                       children: [
-                        for (final filter in _filters)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: ChoiceChip(
-                              label: Text(_status(filter)),
-                              selected: _filter == filter,
-                              onSelected: (_) =>
-                                  setState(() => _filter = filter),
-                            ),
+                        for (final MapEntry(key: filter, value: label)
+                            in _filters.entries)
+                          _EscrowFilterChip(
+                            label: label,
+                            count: counts[filter] ?? 0,
+                            selected: _filter == filter,
+                            onSelected: () => setState(() => _filter = filter),
                           ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
                   if (visible.isEmpty)
-                    _Panel(
-                      title: _filter == 'all'
-                          ? 'No escrow contracts yet'
-                          : 'No $_filter contracts',
-                      children: [
-                        Icon(
-                          _filter == 'disputed'
-                              ? Icons.gavel_outlined
-                              : Icons.shield_outlined,
-                          color: theme.colorScheme.primary,
+                    JobCardSurface(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 20),
+                        child: Column(
+                          spacing: 8,
+                          children: [
+                            const _EscrowIcon(),
+                            Text(
+                              'No Escrow Contracts Found',
+                              style: theme.textTheme.titleMedium,
+                            ),
+                            Text(
+                              _filter == 'all'
+                                  ? 'Your escrow contracts will appear here.'
+                                  : 'No $_filter contracts in this view.',
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
                         ),
-                        Text(
-                          _filter == 'disputed'
-                              ? 'Disputed contracts will appear here.'
-                              : 'Contracts with this status will appear here.',
-                        ),
-                      ],
+                      ),
                     ),
                   for (final job in visible)
-                    _JobContractCard(job: job, escrowDetails: true),
+                    _EscrowHubCard(
+                      job: job,
+                      viewer: viewer,
+                      onOpen: () async {
+                        final openDetails = await _openDrawer<bool>(
+                          context,
+                          _EscrowOverview(job: job),
+                          review: true,
+                        );
+                        if (!context.mounted || openDetails != true) return;
+                        await _openDrawer<void>(
+                          context,
+                          _ContractDrawer(id: job.id, escrowDetails: true),
+                          review: true,
+                        );
+                      },
+                    ),
                 ],
               ),
             );
@@ -205,16 +237,639 @@ class _EscrowContractsHubState extends ConsumerState<_EscrowContractsHub> {
   }
 }
 
-class _JobContractCard extends StatelessWidget {
-  const _JobContractCard({
+({String role, String otherRole, String? name, String? id})? _escrowParty(
+  JobContract job,
+  String? viewer,
+) {
+  if (viewer == null) return null;
+  if (viewer == job.payerId) {
+    return (
+      role: 'Client',
+      otherRole: 'Provider',
+      name: job.provider,
+      id: job.payeeId,
+    );
+  }
+  if (viewer == job.payeeId) {
+    return (
+      role: 'Provider',
+      otherRole: 'Client',
+      name: job.payerName,
+      id: job.payerId,
+    );
+  }
+  return null;
+}
+
+class _EscrowBalanceBanner extends StatelessWidget {
+  const _EscrowBalanceBanner({required this.totals, required this.activeCount});
+
+  final Map<String, int> totals;
+  final int activeCount;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final balances = totals.isEmpty ? const {'NGN': 0} : totals;
+    final contractLabel = activeCount == 1 ? 'Contract' : 'Contracts';
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: const Color(0xFF1C1B18),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: dgeGold.withValues(alpha: .32)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 6,
+          children: [
+            Row(
+              spacing: 6,
+              children: [
+                const Icon(Icons.shield_outlined, color: dgeGold, size: 16),
+                Expanded(
+                  child: Text(
+                    'TOTAL HELD IN ESCROW',
+                    style: text.labelSmall?.copyWith(
+                      color: dgeGold,
+                      fontSize: 11,
+                      letterSpacing: .55,
+                    ),
+                  ),
+                ),
+                Flexible(
+                  child: Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: DecoratedBox(
+                      decoration: ShapeDecoration(
+                        color: Colors.white.withValues(alpha: .10),
+                        shape: const StadiumBorder(),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 5,
+                        ),
+                        child: Text(
+                          '$activeCount Active $contractLabel',
+                          textAlign: TextAlign.center,
+                          style: text.labelSmall?.copyWith(color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            for (final MapEntry(key: currency, value: total)
+                in balances.entries)
+              FittedBox(
+                alignment: AlignmentDirectional.centerStart,
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  _money(context, total, currency),
+                  style: text.headlineSmall?.copyWith(
+                    color: Colors.white,
+                    fontSize: 28,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            Text(
+              'Protected by DGE Smart Escrow',
+              style: text.bodySmall?.copyWith(color: const Color(0xFFD3CDC1)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EscrowFilterChip extends StatelessWidget {
+  const _EscrowFilterChip({
+    required this.label,
+    required this.count,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  final String label;
+  final int count;
+  final bool selected;
+  final VoidCallback onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final ink = selected || dark ? Colors.white : const Color(0xFF18181B);
+    final fill = dark ? const Color(0xFF302D27) : const Color(0xFFEFECE6);
+    return ChoiceChip(
+      selected: selected,
+      selectedColor: dgeGold,
+      backgroundColor: fill,
+      side: BorderSide.none,
+      showCheckmark: false,
+      shape: const StadiumBorder(),
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      padding: const EdgeInsets.symmetric(horizontal: 9),
+      labelPadding: EdgeInsets.zero,
+      label: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 36),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 6,
+          children: [
+            Text(
+              label,
+              style: theme.textTheme.labelMedium?.copyWith(color: ink),
+            ),
+            DecoratedBox(
+              decoration: ShapeDecoration(
+                color: (selected ? Colors.white : ink).withValues(alpha: .12),
+                shape: const StadiumBorder(),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                child: Text(
+                  '$count',
+                  style: theme.textTheme.labelSmall?.copyWith(color: ink),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      onSelected: (_) => onSelected(),
+    );
+  }
+}
+
+class _EscrowIcon extends StatelessWidget {
+  const _EscrowIcon();
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 42,
+    height: 42,
+    decoration: BoxDecoration(
+      color: dgeGold.withValues(alpha: .15),
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: const Icon(Icons.shield_outlined, color: dgeGold, size: 22),
+  );
+}
+
+class _EscrowHubCard extends StatelessWidget {
+  const _EscrowHubCard({
     required this.job,
-    this.submission,
-    this.escrowDetails = false,
+    required this.viewer,
+    required this.onOpen,
   });
 
   final JobContract job;
+  final String? viewer;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final party = _escrowParty(job, viewer);
+    final dark = theme.brightness == Brightness.dark;
+    final otherName = party?.name;
+    final role = party?.role;
+    final partyLabel = otherName ?? party?.otherRole;
+    final darkGold = dark ? _escrowGoldOnDark : _escrowGoldInk;
+    final softGold = dark ? dgeGold.withValues(alpha: .16) : _escrowGoldTint;
+    return JobCardSurface(
+      onTap: onOpen,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 10,
+        children: [
+          LayoutBuilder(
+            builder: (context, constraints) => Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 8,
+              children: [
+                CircleAvatar(
+                  radius: 18,
+                  backgroundColor: softGold,
+                  foregroundColor: darkGold,
+                  child: otherName == null
+                      ? const Icon(Icons.person_outline, size: 18)
+                      : Text(
+                          (otherName.trimLeft().characters.firstOrNull ?? '?')
+                              .toUpperCase(),
+                        ),
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 3,
+                    children: [
+                      Text(job.title, style: theme.textTheme.titleMedium),
+                      if (role != null)
+                        Text(
+                          '$partyLabel • $role',
+                          semanticsLabel: '$partyLabel, your role is $role',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                    ],
+                  ),
+                ),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: constraints.maxWidth * .55,
+                  ),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: AlignmentDirectional.topEnd,
+                    child: job.status == 'held'
+                        ? const JobCardStatus(
+                            label: 'Held in Escrow',
+                            icon: Icons.lock_outline,
+                          )
+                        : _EscrowStatus(status: job.status, compact: true),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (job.status == 'held' && job.submissions.isNotEmpty)
+            Row(
+              spacing: 6,
+              children: [
+                Icon(Icons.task_alt_outlined, color: darkGold, size: 15),
+                Flexible(
+                  child: Text(
+                    'Work submitted',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: darkGold,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          const Divider(height: 1),
+          Row(
+            spacing: 8,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 2,
+                  children: [
+                    Text('Total price', style: theme.textTheme.labelSmall),
+                    Text(
+                      _amount(context, job),
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: FilledButton.icon(
+                    onPressed: onOpen,
+                    style: FilledButton.styleFrom(
+                      foregroundColor: darkGold,
+                      backgroundColor: softGold,
+                      minimumSize: const Size(0, 40),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      textStyle: theme.textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    iconAlignment: IconAlignment.end,
+                    icon: const Icon(Icons.arrow_forward_rounded, size: 15),
+                    label: const Text('View Contract'),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+Future<void> _openEscrowConversation(
+  BuildContext context,
+  WidgetRef ref,
+  JobContract job,
+  String id,
+  String title,
+) async {
+  final api = ref.read(workspaceApiProvider);
+  final row = await api.write(
+    'conversations/create_conversations',
+    data: {
+      'type': 'private',
+      'recipient_id': id,
+      'title': title,
+      'metadataInfo': {'escrow_id': job.id, 'contract_title': job.title},
+    },
+  );
+  if (!context.mounted || !identical(api, ref.read(workspaceApiProvider))) {
+    return;
+  }
+  final chatId = field(row, 'id');
+  if (chatId == null) {
+    throw const WorkspaceFailure('Could not open the conversation.');
+  }
+  await WorkspaceConversation.open(
+    context,
+    id: chatId,
+    title: title,
+    metadata: {'contract_title': job.title},
+    showPartnerName: true,
+    listenForUpdates: true,
+  );
+}
+
+class _EscrowOverview extends ConsumerStatefulWidget {
+  const _EscrowOverview({required this.job});
+  final JobContract job;
+
+  @override
+  ConsumerState<_EscrowOverview> createState() => _EscrowOverviewState();
+}
+
+class _EscrowOverviewState extends ConsumerState<_EscrowOverview> {
+  bool _openingChat = false;
+  String? _error;
+
+  Future<void> _message(JobContract job, String id, String title) async {
+    if (_openingChat) return;
+    setState(() {
+      _openingChat = true;
+      _error = null;
+    });
+    try {
+      await _openEscrowConversation(context, ref, job, id, title);
+    } on WorkspaceFailure catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } finally {
+      if (mounted) setState(() => _openingChat = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final job =
+        ref.watch(jobContractProvider(widget.job.id)).value ?? widget.job;
+    final party = _escrowParty(job, ref.watch(currentUserIdProvider).value);
+    final payment = switch (job.paymentMethod) {
+      'platform' => 'Platform Escrow Vault',
+      'cash' => 'Offline cash',
+      final String value => _status(value),
+      null => 'Unavailable',
+    };
+    final status = job.status == 'held' && job.submissions.isNotEmpty
+        ? 'Work submitted · Awaiting approval'
+        : _status(job.status);
+    final theme = Theme.of(context);
+    const charcoal = Color(0xFF18181B);
+    const muted = Color(0xFF6B7280);
+    final actionShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(12),
+    );
+    final actionText = theme.textTheme.labelLarge?.copyWith(
+      fontWeight: FontWeight.w600,
+    );
+    final chatLabel = party?.name ?? party?.otherRole;
+    final chatId = party?.id;
+    return _Drawer(
+      title: 'Contract Summary',
+      reviewHandle: true,
+      children: [
+        _ReviewSurface(
+          color: const Color(0xFFF8F7F4),
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 12,
+            children: [
+              Row(
+                spacing: 8,
+                children: [
+                  Expanded(
+                    flex: 3,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: 4,
+                      children: [
+                        Text(
+                          'ESCROW AMOUNT',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: muted,
+                            letterSpacing: .6,
+                          ),
+                        ),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Text(
+                            _amount(context, job),
+                            style: theme.textTheme.headlineSmall?.copyWith(
+                              fontSize: 24,
+                              fontWeight: FontWeight.w700,
+                              color: charcoal,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Flexible(
+                    flex: 2,
+                    child: job.status == 'held'
+                        ? const JobCardStatus(
+                            label: 'Held in Escrow',
+                            icon: Icons.lock_outline,
+                          )
+                        : _EscrowStatus(status: job.status, compact: true),
+                  ),
+                ],
+              ),
+              const Divider(height: 1, color: Color(0xFFECE8E1)),
+              if (party != null)
+                Row(
+                  spacing: 9,
+                  children: [
+                    CircleAvatar(
+                      radius: 16,
+                      backgroundColor: _escrowGoldTint,
+                      foregroundColor: _escrowGoldInk,
+                      child: Text(
+                        ((party.name ?? party.otherRole)
+                                    .characters
+                                    .firstOrNull ??
+                                '?')
+                            .toUpperCase(),
+                      ),
+                    ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (party.name case final name?)
+                            Text(name, style: theme.textTheme.titleSmall),
+                          Text(
+                            party.otherRole,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              _ReviewMetadata(
+                label: 'Payment method',
+                value: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 5,
+                  children: [
+                    if (job.paymentMethod == 'platform')
+                      const Icon(
+                        Icons.shield_outlined,
+                        color: charcoal,
+                        size: 15,
+                      ),
+                    Flexible(
+                      child: Text(
+                        payment,
+                        textAlign: TextAlign.end,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: charcoal,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: _escrowGoldTint,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 9,
+                  ),
+                  child: Row(
+                    spacing: 7,
+                    children: [
+                      const Icon(Icons.circle, color: dgeGold, size: 7),
+                      Expanded(
+                        child: Text(
+                          status,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: _escrowGoldInk,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (_error case final message?)
+          Semantics(liveRegion: true, child: Text(message)),
+        Row(
+          spacing: 8,
+          children: [
+            Expanded(
+              child: FilledButton(
+                onPressed: _openingChat
+                    ? null
+                    : () => Navigator.pop(context, true),
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFFF3F1EC),
+                  foregroundColor: charcoal,
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  shape: actionShape,
+                  textStyle: actionText,
+                ),
+                child: const Text(
+                  'Job Details',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+            if (chatId != null)
+              Expanded(
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: dgeGold,
+                    disabledBackgroundColor: dgeGold,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(0, 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    shape: actionShape,
+                    textStyle: actionText,
+                  ),
+                  onPressed: _openingChat
+                      ? null
+                      : () => _message(job, chatId, chatLabel ?? 'Messages'),
+                  child: ButtonLoadingLabel(
+                    label: 'Message',
+                    icon: Icons.chat_bubble_outline,
+                    loading: _openingChat,
+                    maxLines: 1,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        if (job.paymentMethod == 'platform')
+          const Padding(
+            padding: EdgeInsets.only(top: 12),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              spacing: 6,
+              children: [
+                Icon(Icons.lock_outline, color: muted, size: 14),
+                Flexible(
+                  child: Text(
+                    'DGE Smart Escrow Guarantee',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: muted, fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _JobContractCard extends StatelessWidget {
+  const _JobContractCard({required this.job, this.submission});
+
+  final JobContract job;
   final JobSubmission? submission;
-  final bool escrowDetails;
 
   @override
   Widget build(BuildContext context) {
@@ -255,11 +910,7 @@ class _JobContractCard extends StatelessWidget {
             ),
             onPressed: () => _openDrawer<void>(
               context,
-              _ContractDrawer(
-                id: job.id,
-                submissionId: submission?.id,
-                escrowDetails: escrowDetails,
-              ),
+              _ContractDrawer(id: job.id, submissionId: submission?.id),
               review: true,
             ),
             child: Row(
@@ -268,9 +919,7 @@ class _JobContractCard extends StatelessWidget {
               children: [
                 Flexible(
                   child: Text(
-                    escrowDetails
-                        ? 'View Contract'
-                        : submission == null
+                    submission == null
                         ? 'Workstream & Details'
                         : 'View Submission',
                   ),
@@ -317,6 +966,29 @@ class _ContractDrawer extends ConsumerStatefulWidget {
 
 class _ContractDrawerState extends ConsumerState<_ContractDrawer> {
   bool _busy = false;
+  bool _openingProviderChat = false;
+
+  Future<void> _messageProvider(JobContract job, String id) async {
+    if (_openingProviderChat) return;
+    setState(() => _openingProviderChat = true);
+    try {
+      await _openEscrowConversation(
+        context,
+        ref,
+        job,
+        id,
+        job.provider ?? 'Service Provider',
+      );
+    } on WorkspaceFailure catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    } finally {
+      if (mounted) setState(() => _openingProviderChat = false);
+    }
+  }
+
   String? _message;
   bool _releaseRequested = false;
   EscrowAction? _footerAction;
@@ -331,36 +1003,28 @@ class _ContractDrawerState extends ConsumerState<_ContractDrawer> {
     if (action == EscrowAction.release && preview == null) return false;
     final confirmed = await _openDrawer<bool>(
       source,
-      Builder(
-        builder: (context) => _Drawer(
-          title: _actionLabel(action),
-          children: [
-            Text(switch (action) {
-              EscrowAction.release =>
-                'Release the held escrow amount to the provider?',
-              EscrowAction.dispute => 'Open a dispute for this escrow?',
-              EscrowAction.refund => 'Send a refund request for this escrow?',
-            }),
-            if (action == EscrowAction.release && preview != null)
-              _Panel(
-                title: preview.title,
+      action == EscrowAction.release
+          ? _ReleaseConfirmation(job: preview!)
+          : Builder(
+              builder: (context) => _Drawer(
+                title: _actionLabel(action),
                 children: [
-                  Text(_amount(context, preview)),
-                  if (preview.provider case final name?)
-                    Text('Provider · $name'),
+                  Text(
+                    action == EscrowAction.dispute
+                        ? 'Open a dispute for this escrow?'
+                        : 'Send a refund request for this escrow?',
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: const Text('Confirm'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('Cancel'),
+                  ),
                 ],
               ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Confirm'),
             ),
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
-            ),
-          ],
-        ),
-      ),
     );
     if (!mounted || !source.mounted || confirmed != true || _busy) return false;
     final session = ref.read(authControllerProvider).session;
@@ -388,6 +1052,7 @@ class _ContractDrawerState extends ConsumerState<_ContractDrawer> {
                   fresh.submissions.first.id != submissionId ||
                   fresh.amountCents != preview?.amountCents ||
                   fresh.currency != preview?.currency ||
+                  fresh.paymentMethod != preview?.paymentMethod ||
                   fresh.payeeId != preview?.payeeId))) {
         throw const EcosystemFailure(
           'This job changed. Review its latest status before continuing.',
@@ -467,7 +1132,25 @@ class _ContractDrawerState extends ConsumerState<_ContractDrawer> {
       title: widget.escrowDetails ? 'Escrow Contract Details' : 'Job Details',
       busy: busy,
       reviewHandle: true,
-      footer: canAct ? _jobFooter(latest, busy: busy) : null,
+      footer: canAct
+          ? _jobFooter(latest, busy: busy)
+          : widget.escrowDetails &&
+                job?.status == 'held' &&
+                latest != null &&
+                viewer != null &&
+                viewer == job?.payeeId
+          ? Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton.tonalIcon(
+                  onPressed: null,
+                  icon: const Icon(Icons.check_circle_outline),
+                  label: const Text('Work Submitted'),
+                ),
+              ),
+            )
+          : null,
       children: [
         if (!_releaseRequested || job?.status != 'released')
           if (_message case final message?)
@@ -505,22 +1188,17 @@ class _ContractDrawerState extends ConsumerState<_ContractDrawer> {
                     ? 'Provider'
                     : null,
                 showId: widget.escrowDetails,
-                onViewService: busy || job.description == null
+                onViewService: busy
                     ? null
                     : () => _openDrawer<void>(
                         context,
-                        _Drawer(
-                          title: 'Original Service',
-                          children: [
-                            _Panel(
-                              title: job.title,
-                              children: [Text(job.description!)],
-                            ),
-                          ],
-                        ),
+                        _OriginalService(job: job),
                       ),
               ),
-              _JobTimeline(job: job, canApprove: canAct),
+              if (widget.escrowDetails)
+                _EscrowStageFlow(job: job, viewer: viewer)
+              else
+                _JobTimeline(job: job, canApprove: canAct),
               _ReviewSection(
                 title: 'Deliverables',
                 child: Column(
@@ -572,7 +1250,19 @@ class _ContractDrawerState extends ConsumerState<_ContractDrawer> {
                   ],
                 ),
               ),
-              _ReviewProvider(job: job),
+              _ReviewProvider(
+                job: job,
+                messaging: _openingProviderChat,
+                onMessage:
+                    widget.escrowDetails &&
+                        viewer != null &&
+                        viewer == job.payerId &&
+                        job.payeeId != null &&
+                        job.payeeId != viewer &&
+                        !busy
+                    ? () => _messageProvider(job, job.payeeId!)
+                    : null,
+              ),
               if (user.hasError)
                 _Failure(
                   user.error!,
@@ -617,14 +1307,24 @@ class _ContractDrawerState extends ConsumerState<_ContractDrawer> {
         Row(
           spacing: 8,
           children: [
-            for (final action in [EscrowAction.refund, EscrowAction.dispute])
+            for (final (action, fill, ink) in [
+              (
+                EscrowAction.refund,
+                const Color(0xFFF3F1EC),
+                const Color(0xFF18181B),
+              ),
+              (
+                EscrowAction.dispute,
+                const Color(0xFFFEF2F2),
+                const Color(0xFFDC2626),
+              ),
+            ])
               Expanded(
-                child: OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: action == EscrowAction.dispute
-                        ? const Color(0xFFB91C1C)
-                        : const Color(0xFF4B5563),
-                    side: const BorderSide(color: Color(0xFFE1DFDA)),
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    foregroundColor: ink,
+                    backgroundColor: fill,
+                    disabledBackgroundColor: fill,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
@@ -635,7 +1335,7 @@ class _ContractDrawerState extends ConsumerState<_ContractDrawer> {
                   child: ButtonLoadingLabel(
                     label: _actionLabel(action),
                     loading: _footerAction == action,
-                    filled: false,
+                    spinnerColor: ink,
                   ),
                 ),
               ),
@@ -687,9 +1387,16 @@ class _ContractSummary extends StatelessWidget {
                 : _EscrowStatus(status: job.status),
           ),
           if (job.description case final description?) Text(description),
-          if (showId) SelectableText('Contract ID · ${job.id}'),
-          if (metadata.isNotEmpty || onViewService != null) ...[
+          if (showId)
+            Column(
+              children: [
+                _ReviewId(label: 'Contract ID', id: job.id),
+                const Divider(height: 1, color: Color(0xFFF1EFEA)),
+              ],
+            )
+          else if (metadata.isNotEmpty || onViewService != null)
             const Divider(height: 1, color: Color(0xFFF1EFEA)),
+          if (metadata.isNotEmpty || onViewService != null)
             Wrap(
               alignment: WrapAlignment.spaceBetween,
               crossAxisAlignment: WrapCrossAlignment.center,
@@ -701,7 +1408,7 @@ class _ContractSummary extends StatelessWidget {
                   TextButton(
                     onPressed: onViewService,
                     style: TextButton.styleFrom(
-                      foregroundColor: const Color(0xFF76570D),
+                      foregroundColor: dgeGold,
                       padding: const EdgeInsets.symmetric(horizontal: 4),
                     ),
                     child: const Row(
@@ -715,9 +1422,245 @@ class _ContractSummary extends StatelessWidget {
                   ),
               ],
             ),
-          ],
         ],
       ),
+    );
+  }
+}
+
+class _ReleaseConfirmation extends StatelessWidget {
+  const _ReleaseConfirmation({required this.job});
+
+  final JobContract job;
+
+  @override
+  Widget build(BuildContext context) {
+    final amount = _amount(context, job);
+    final cash = job.paymentMethod == 'cash';
+    final theme = Theme.of(context);
+    const charcoal = Color(0xFF18181B);
+    final valueStyle = theme.textTheme.bodyMedium?.copyWith(
+      color: charcoal,
+      fontWeight: FontWeight.w600,
+    );
+    final decimal = amount.lastIndexOf('.');
+    return _Drawer(
+      title: cash ? 'Confirm Completion' : 'Approve & Release',
+      children: [
+        const SizedBox(height: 4),
+        Text(
+          cash
+              ? 'Review the service and recorded cash amount.'
+              : 'Review the payout details before releasing.',
+          style: _reviewMuted(context),
+        ),
+        const SizedBox(height: 12),
+        _ReviewSurface(
+          color: const Color(0xFFF8F7F4),
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 10,
+            children: [
+              Text(
+                cash ? 'CASH AMOUNT' : 'AMOUNT TO RELEASE',
+                textAlign: TextAlign.center,
+                style: _reviewMuted(context),
+              ),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text.rich(
+                  TextSpan(
+                    text: amount.substring(0, decimal),
+                    children: [
+                      TextSpan(
+                        text: amount.substring(decimal),
+                        style: TextStyle(
+                          fontSize: 18,
+                          color: charcoal.withValues(alpha: .45),
+                        ),
+                      ),
+                    ],
+                  ),
+                  maxLines: 1,
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    color: charcoal,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const Divider(height: 1, color: Color(0xFFECE8E1)),
+              _SheetDetail(
+                label: 'Service',
+                value: job.title,
+                style: valueStyle,
+              ),
+              _ReviewMetadata(
+                label: 'Recipient',
+                value: _SheetProvider(name: job.provider, style: valueStyle),
+              ),
+              _SheetDetail(
+                label: 'Source',
+                value: cash ? 'Offline cash' : 'Escrow Wallet',
+                style: valueStyle,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        _ReviewSurface(
+          color: _escrowGoldTint,
+          borderColor: _escrowGoldBorder,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 8,
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(top: 2),
+                child: Icon(Icons.info_outline, size: 16, color: dgeGold),
+              ),
+              Expanded(
+                child: Text(
+                  cash
+                      ? 'This marks the job complete. Cash is handled offline.'
+                      : 'The provider’s wallet is credited when the release '
+                            'completes. No extra funds leave your wallet. '
+                            'This action cannot be undone.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: _escrowGoldInk,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        _EscrowPrimaryButton(
+          label: cash ? 'Confirm Completion' : 'Release $amount',
+          loading: false,
+          onPressed: () => Navigator.pop(context, true),
+        ),
+        Center(
+          child: TextButton(
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFF6B7280),
+            ),
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _OriginalService extends StatelessWidget {
+  const _OriginalService({required this.job});
+
+  final JobContract job;
+
+  @override
+  Widget build(BuildContext context) => _Drawer(
+    title: 'Original Service',
+    children: [
+      _ReviewSurface(
+        color: const Color(0xFFF8F7F4),
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 12,
+          children: [
+            JobCardHeading(title: job.title, amount: _amount(context, job)),
+            const Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: JobCardStatus(
+                label: 'Service Listing',
+                icon: Icons.description_outlined,
+              ),
+            ),
+            if (job.description case final description?
+                when description.trim().isNotEmpty)
+              _ReviewSection(title: 'Description', child: Text(description)),
+            const Divider(height: 1, color: Color(0xFFECE8E1)),
+            _ReviewMetadata(
+              label: 'Provider',
+              value: _SheetProvider(name: job.provider),
+            ),
+            if (job.paymentMethod case final method?)
+              _SheetDetail(
+                label: 'Payment',
+                value: switch (method) {
+                  'platform' => 'Platform Escrow',
+                  'cash' => 'Offline cash',
+                  _ => _status(method),
+                },
+              ),
+            _SheetDetail(
+              label: 'Escrow created',
+              value: MaterialLocalizations.of(context)
+                  .formatShortDate(job.createdAt.toLocal()),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      FilledButton(
+        style: FilledButton.styleFrom(
+          backgroundColor: const Color(0xFFF3F1EC),
+          foregroundColor: const Color(0xFF18181B),
+          minimumSize: const Size.fromHeight(44),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Done'),
+      ),
+    ],
+  );
+}
+
+class _SheetDetail extends StatelessWidget {
+  const _SheetDetail({required this.label, required this.value, this.style});
+
+  final String label;
+  final String value;
+  final TextStyle? style;
+
+  @override
+  Widget build(BuildContext context) => _ReviewMetadata(
+    label: label,
+    value: Text(value, textAlign: TextAlign.end, style: style),
+  );
+}
+
+class _SheetProvider extends StatelessWidget {
+  const _SheetProvider({required this.name, this.style});
+
+  final String? name;
+  final TextStyle? style;
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = name?.trim();
+    if (provider == null || provider.isEmpty) {
+      return Text('Unavailable', style: style);
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      spacing: 6,
+      children: [
+        CircleAvatar(
+          radius: 12,
+          backgroundColor: dgeGold.withValues(alpha: .15),
+          foregroundColor: _escrowGoldInk,
+          child: Text(provider.characters.first.toUpperCase()),
+        ),
+        Flexible(
+          child: Text(provider, textAlign: TextAlign.end, style: style),
+        ),
+      ],
     );
   }
 }
@@ -745,6 +1688,163 @@ class _ReviewSection extends StatelessWidget {
 enum _MilestoneState { complete, current, upcoming }
 
 typedef _Milestone = ({String title, DateTime? date, _MilestoneState state});
+
+class _EscrowStageFlow extends StatelessWidget {
+  const _EscrowStageFlow({required this.job, required this.viewer});
+
+  final JobContract job;
+  final String? viewer;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final submitted = job.submissions.isNotEmpty;
+    final locked = job.status == 'held';
+    final released = job.status == 'released';
+    const gray = Color(0xFFE5E7EB);
+    const complete = _MilestoneState.complete;
+    const current = _MilestoneState.current;
+    const upcoming = _MilestoneState.upcoming;
+    final funded =
+        locked ||
+        released ||
+        job.status == 'refunded' ||
+        job.status == 'disputed';
+    final steps = [
+      ('Created', complete),
+      ('Funds Held', funded ? complete : upcoming),
+      (
+        'Submitted',
+        !submitted
+            ? upcoming
+            : locked
+            ? current
+            : complete,
+      ),
+      ('Completed', released ? complete : upcoming),
+    ];
+
+    Widget node(_MilestoneState state, int number) => switch (state) {
+      complete => const CircleAvatar(
+        radius: 13,
+        backgroundColor: dgeGold,
+        foregroundColor: Colors.white,
+        child: Icon(Icons.check_rounded, size: 16),
+      ),
+      current => CircleAvatar(
+        radius: 13,
+        backgroundColor: _escrowGoldTint,
+        child: const CircleAvatar(radius: 6, backgroundColor: dgeGold),
+      ),
+      upcoming => CircleAvatar(
+        radius: 13,
+        backgroundColor: gray,
+        child: Text(
+          '$number',
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: const Color(0xFF6B7280),
+          ),
+        ),
+      ),
+    };
+
+    Widget connector(int left) {
+      if (left < 0 || left + 1 >= steps.length) {
+        return const Expanded(child: SizedBox.shrink());
+      }
+      final linked =
+          steps[left].$2 == complete && steps[left + 1].$2 != upcoming;
+      return Expanded(
+        child: Divider(height: 1, thickness: 2, color: linked ? dgeGold : gray),
+      );
+    }
+
+    return _ReviewSection(
+      title: 'Escrow Stage Flow',
+      child: _ReviewSurface(
+        padding: const EdgeInsets.all(10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 10,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final (index, (label, state)) in steps.indexed)
+                  Expanded(
+                    child: Semantics(
+                      label: switch (state) {
+                        complete => '$label, complete',
+                        current => '$label, current stage',
+                        upcoming => '$label, upcoming',
+                      },
+                      excludeSemantics: true,
+                      child: Column(
+                        spacing: 6,
+                        children: [
+                          Row(
+                            children: [
+                              connector(index - 1),
+                              node(state, index + 1),
+                              connector(index),
+                            ],
+                          ),
+                          Text(
+                            label,
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.labelSmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            if (locked && submitted)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: _escrowGoldTint,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(9),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 8,
+                    children: [
+                      const Icon(
+                        Icons.schedule_outlined,
+                        color: dgeGold,
+                        size: 18,
+                      ),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          spacing: 2,
+                          children: [
+                            Text(
+                              'Awaiting Review',
+                              style: theme.textTheme.titleSmall,
+                            ),
+                            Text(
+                              viewer != null && viewer == job.payerId
+                                  ? 'Review the work before releasing payment.'
+                                  : 'The client is reviewing your submission.',
+                              style: _reviewMuted(context),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class _JobTimeline extends StatelessWidget {
   const _JobTimeline({required this.job, required this.canApprove});
@@ -829,10 +1929,10 @@ class _TimelineRow extends StatelessWidget {
         Colors.white,
       ),
       _MilestoneState.current => (
-        const Color(0xFFFDF6E3),
-        const Color(0xFFF3E2B3),
+        _escrowGoldTint,
+        _escrowGoldBorder,
         Icons.schedule_rounded,
-        const Color(0xFF76570D),
+        _escrowGoldInk,
       ),
       _MilestoneState.upcoming => (
         Colors.white,
@@ -990,9 +2090,6 @@ class _SubmissionDrawerState extends State<_SubmissionDrawer> {
     final submission = widget.submission;
     final files = {...submission.images, ...submission.attachments};
     final id = submission.id;
-    final displayId = id.length > 18
-        ? '${id.substring(0, 8)}…${id.substring(id.length - 6)}'
-        : id;
     final canReview = widget.onReview != null;
     final busy = _pendingAction != null;
 
@@ -1057,32 +2154,7 @@ class _SubmissionDrawerState extends State<_SubmissionDrawer> {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
-              _ReviewMetadata(
-                label: 'Submission ID',
-                value: Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        displayId,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall
-                            ?.copyWith(fontFamily: 'monospace'),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Copy submission ID',
-                      icon: const Icon(Icons.copy_outlined, size: 17),
-                      onPressed: () => _copyReviewValue(
-                        context,
-                        id,
-                        'Submission ID copied.',
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+              _ReviewId(label: 'Submission ID', id: id),
             ],
           ),
         ),
@@ -1090,11 +2162,11 @@ class _SubmissionDrawerState extends State<_SubmissionDrawer> {
         _ReviewProvider(job: job),
         if (canReview) ...[
           const SizedBox(height: 14),
-          const _ReviewSurface(
-            color: Color(0xFFFDF6E3),
-            borderColor: Color(0xFFF3E2B3),
-            padding: EdgeInsets.all(12),
-            child: _ApprovalNotice(),
+          _ReviewSurface(
+            color: _escrowGoldTint,
+            borderColor: _escrowGoldBorder,
+            padding: const EdgeInsets.all(12),
+            child: const _ApprovalNotice(),
           ),
         ],
       ],
@@ -1225,9 +2297,15 @@ class _SubmissionAttachment extends StatelessWidget {
 }
 
 class _ReviewProvider extends StatelessWidget {
-  const _ReviewProvider({required this.job});
+  const _ReviewProvider({
+    required this.job,
+    this.onMessage,
+    this.messaging = false,
+  });
 
   final JobContract job;
+  final VoidCallback? onMessage;
+  final bool messaging;
 
   @override
   Widget build(BuildContext context) {
@@ -1244,7 +2322,7 @@ class _ReviewProvider extends StatelessWidget {
             CircleAvatar(
               radius: 17,
               backgroundColor: dgeGold.withValues(alpha: .16),
-              foregroundColor: const Color(0xFF76570D),
+              foregroundColor: _escrowGoldInk,
               child: nameAvailable
                   ? Text(name.characters.first.toUpperCase())
                   : const Icon(Icons.person_outline, size: 18),
@@ -1263,6 +2341,27 @@ class _ReviewProvider extends StatelessWidget {
                 ],
               ),
             ),
+            if (onMessage != null || messaging)
+              IconButton.filled(
+                tooltip: 'Message provider',
+                onPressed: messaging ? null : onMessage,
+                style: IconButton.styleFrom(
+                  backgroundColor: const Color(0xFFF8F7F4),
+                  disabledBackgroundColor: const Color(0xFFF8F7F4),
+                  foregroundColor: _escrowGoldInk,
+                  minimumSize: const Size.square(36),
+                  padding: EdgeInsets.zero,
+                ),
+                icon: messaging
+                    ? TickerMode(
+                        enabled: ModalRoute.isCurrentOf(context) != false,
+                        child: const SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      )
+                    : const Icon(Icons.chat_bubble_outline, size: 17),
+              ),
           ],
         ),
       ),
@@ -1276,12 +2375,11 @@ class _ApprovalNotice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
-    const ink = Color(0xFF76570D);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: 10,
       children: [
-        const Icon(Icons.info_outline, size: 19, color: ink),
+        const Icon(Icons.info_outline, size: 19, color: dgeGold),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1290,13 +2388,13 @@ class _ApprovalNotice extends StatelessWidget {
               Text(
                 'Waiting for Approval',
                 style: textTheme.titleSmall?.copyWith(
-                  color: ink,
+                  color: _escrowGoldInk,
                   fontWeight: FontWeight.w700,
                 ),
               ),
               Text(
                 'Review the submitted work before releasing payment.',
-                style: textTheme.bodySmall?.copyWith(color: ink),
+                style: textTheme.bodySmall?.copyWith(color: _escrowGoldInk),
               ),
             ],
           ),
@@ -1350,6 +2448,43 @@ class _ReviewMetadata extends StatelessWidget {
   );
 }
 
+class _ReviewId extends StatelessWidget {
+  const _ReviewId({required this.label, required this.id});
+
+  final String label;
+  final String id;
+
+  @override
+  Widget build(BuildContext context) {
+    final displayId = id.length > 18
+        ? '${id.substring(0, 8)}…${id.substring(id.length - 6)}'
+        : id;
+    return _ReviewMetadata(
+      label: label,
+      value: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        spacing: 4,
+        children: [
+          Flexible(
+            child: Text(
+              displayId,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(fontFamily: 'monospace'),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Copy ${label[0].toLowerCase() + label.substring(1)}',
+            icon: const Icon(Icons.copy_outlined, size: 17),
+            onPressed: () => _copyReviewValue(context, id, '$label copied.'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 TextStyle? _reviewMuted(BuildContext context) =>
     Theme.of(context).textTheme.bodySmall
         ?.copyWith(color: const Color(0xFF6B7280));
@@ -1372,9 +2507,10 @@ Future<void> _copyReviewValue(
 }
 
 class _EscrowStatus extends StatelessWidget {
-  const _EscrowStatus({required this.status});
+  const _EscrowStatus({required this.status, this.compact = false});
 
   final String status;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -1402,6 +2538,27 @@ class _EscrowStatus extends StatelessWidget {
         colors.onSurface,
       ),
     };
+    if (compact) {
+      return DecoratedBox(
+        decoration: ShapeDecoration(
+          color: status == 'held' ? dgeGold.withValues(alpha: .16) : background,
+          shape: const StadiumBorder(),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Text(
+            status == 'held' ? 'Held in Escrow' : _status(status),
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: status != 'held'
+                  ? foreground
+                  : Theme.of(context).brightness == Brightness.dark
+                  ? _escrowGoldOnDark
+                  : _escrowGoldInk,
+            ),
+          ),
+        ),
+      );
+    }
     return Chip(
       backgroundColor: background,
       avatar: Icon(icon, color: foreground, size: 16),
@@ -1463,29 +2620,6 @@ class _Drawer extends StatelessWidget {
             ),
           ),
           ?footer,
-        ],
-      ),
-    ),
-  );
-}
-
-class _Panel extends StatelessWidget {
-  const _Panel({required this.title, required this.children});
-
-  final String title;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) => Card(
-    margin: const EdgeInsets.only(bottom: 12),
-    child: Padding(
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(title, style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 6),
-          ...children,
         ],
       ),
     ),

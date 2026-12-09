@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dge_app/app/theme/app_theme.dart';
@@ -15,29 +16,44 @@ void main() {
   testWidgets('opens a conversation and refreshes after sending text', (
     tester,
   ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 680));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mode = ValueNotifier(ThemeMode.light);
+    addTearDown(mode.dispose);
     final dio = Dio(BaseOptions(baseUrl: 'https://example.test/v1/'));
     addTearDown(dio.close);
     final sent = <RequestOptions>[];
+    const thread = {
+      'id': 'conversation-1',
+      'title': 'Conversation',
+      'type': 'private',
+      'last_message_id': 'message-1',
+      'metadataInfo': {'contract_title': 'Web Development'},
+    };
+    const message = {
+      'id': 'message-sent',
+      'content_type': 'text',
+      'content': 'Hello from DGE',
+      'sender_id': 'sender-1',
+      'created_at': '2026-12-01T10:00:00Z',
+    };
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) {
           final data = switch (options.path) {
-            'conversations/conversations' => [
-              {
-                'id': 'conversation-1',
-                'title': 'Service discussion',
-                'type': 'private',
-              },
-            ],
+            'conversations/conversations' => [thread, thread],
             'users/me' => {'id': 'sender-1'},
-            'messages/messages/conversation-1' => [
-              if (sent.isNotEmpty)
-                {
-                  'content_type': 'text',
-                  'content': 'Hello from DGE',
-                  'created_at': '2026-12-01T10:00:00Z',
-                },
+            'conversations/get_conversation_participant/conversation-1' => [
+              {'user_id': 'sender-1', 'username': 'My Account'},
+              {'user_id': 'other-1', 'username': 'Lara'},
             ],
+            'messages/messages/single/message-1' => {
+              'content': 'Escrow confirmed',
+              'content_type': 'text',
+              'created_at': '2026-12-01T09:00:00Z',
+            },
+            'messages/messages/conversation-1' =>
+              sent.isNotEmpty ? [message, message] : const <WorkspaceRow>[],
             'messages/messages/' => sent.addAndReturn(options),
             _ => throw StateError('Unexpected mocked path: ${options.path}'),
           };
@@ -56,16 +72,56 @@ void main() {
         overrides: [
           workspaceApiProvider.overrideWithValue(WorkspaceApi(dio, 'token')),
         ],
-        child: const MaterialApp(
-          home: Scaffold(body: WorkspaceInbox(actions: [])),
+        child: ValueListenableBuilder<ThemeMode>(
+          valueListenable: mode,
+          builder: (_, value, home) => MaterialApp(
+            theme: AppTheme.light,
+            darkTheme: AppTheme.dark,
+            themeMode: value,
+            home: home,
+          ),
+          child: const Scaffold(body: WorkspaceInbox()),
         ),
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Service discussion'));
+    expect(find.text('Escrow confirmed'), findsOneWidget);
+    expect(find.text('Negotiations'), findsNothing);
+    expect(find.text('Account'), findsNothing);
+    expect(find.byTooltip('Inbox options'), findsNothing);
+    expect(find.byIcon(Icons.edit_outlined), findsNothing);
+    expect(find.text('Conversation'), findsNothing);
+    final jobs = find.widgetWithText(ChoiceChip, 'Jobs & Escrow');
+    await tester.ensureVisible(jobs);
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), 'Hello from DGE');
+    await tester.tap(jobs);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'lara');
+    await tester.pumpAndSettle();
+    expect(find.text('Lara'), findsOneWidget);
+    await tester.tap(find.text('Lara'));
+    await tester.pumpAndSettle();
+    final drawer = find.byType(WorkspaceConversation);
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(tester.getBottomLeft(drawer).dy, closeTo(680, 1));
+    expect(find.byTooltip('Conversation options'), findsNothing);
+    expect(find.byTooltip('Attach file'), findsOneWidget);
+    expect(tester.getSize(drawer).height, greaterThan(500));
+    expect(
+      find.descendant(of: drawer, matching: find.text('Lara')),
+      findsOneWidget,
+    );
+    expect(find.text('Linked contract · Web Development'), findsOneWidget);
+    final composer = find.descendant(
+      of: drawer,
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(composer, 'Hello from DGE');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 250);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Send').hitTestable(), findsOneWidget);
     await tester.tap(find.byTooltip('Send'));
+    tester.view.resetViewInsets();
     await tester.pumpAndSettle();
     expect(sent.single.uri.path, '/v1/messages/messages/');
     expect(sent.single.headers['Authorization'], 'Bearer token');
@@ -76,6 +132,25 @@ void main() {
       'sender_id': 'sender-1',
     });
     expect(find.text('Hello from DGE'), findsOneWidget);
+    for (final theme in [ThemeMode.light, ThemeMode.dark]) {
+      mode.value = theme;
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Voice call'));
+      await tester.pumpAndSettle();
+      final call = find.text('DGE Space Voice');
+      expect(call, findsOneWidget);
+      expect(
+        Theme.of(tester.element(call)).brightness,
+        theme == ThemeMode.dark ? Brightness.dark : Brightness.light,
+      );
+      expect(
+        find.text('Voice calling is unavailable in this app'),
+        findsOneWidget,
+      );
+      await tester.tap(find.byTooltip('Close voice call'));
+      await tester.pumpAndSettle();
+      expect(drawer, findsOneWidget);
+    }
   });
   testWidgets('asks for confirmation before submitting a withdrawal', (
     tester,
@@ -158,10 +233,14 @@ void main() {
       final writes = <RequestOptions>[];
       var verifiedPayment = false;
       var savedBank = false;
+      Completer<void>? walletReadGate;
       dio.interceptors.add(
         InterceptorsWrapper(
-          onRequest: (request, handler) {
+          onRequest: (request, handler) async {
             if (request.method == 'POST') writes.add(request);
+            if (request.path == 'wallets/get_user_wallet') {
+              await walletReadGate?.future;
+            }
             final data = switch (request.path) {
               'wallets/get_user_wallet' => [
                 {
@@ -270,6 +349,24 @@ void main() {
       expect(find.text('−₦3,832.70'), findsOneWidget);
       expect(find.text('Nov 12, 7:45 PM'), findsOneWidget);
       expect(find.text('Completed'), findsNothing);
+      final topUp = find.text('Top Up');
+      final actionPosition = tester.getTopLeft(topUp);
+      final releaseWalletRead = Completer<void>();
+      walletReadGate = releaseWalletRead;
+      await tester.tap(find.byTooltip('Refresh wallet'));
+      await tester.pump();
+      await tester.pump();
+      final line = tester.getRect(find.byType(LinearProgressIndicator));
+      expect(line.height, 1);
+      expect(line.width, greaterThan(240));
+      expect(
+        line.top - tester.getRect(find.text('Active')).bottom,
+        greaterThan(8),
+      );
+      expect(tester.getTopLeft(topUp), actionPosition);
+      releaseWalletRead.complete();
+      walletReadGate = null;
+      await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Hide balance'));
       await tester.pumpAndSettle();
       expect(find.text('₦303,449.43'), findsNothing);

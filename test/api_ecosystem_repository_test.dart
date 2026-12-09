@@ -255,6 +255,9 @@ void main() {
       'amount_cents': 12000,
       'created_at': '2026-11-05T08:00:00Z',
       'payer_wallet': {'user_id': 'client', 'currency': 'NGN'},
+      'price_negotiation': {
+        'initiator': {'id': 'client', 'username': 'samdav'},
+      },
       'submissions': [
         {
           'id': 'latest',
@@ -282,6 +285,7 @@ void main() {
     final repository = ApiEcosystemRepository(dio);
     final contract = await repository.contract('access', 'contract');
     expect(contract.payerId, await repository.currentUserId('access'));
+    expect(contract.payerName, 'samdav');
     expect(contract.currency, 'NGN');
     expect(contract.submissions.first.id, 'latest');
     expect(contract.submissions.first.attachments.single.host, 'files.example');

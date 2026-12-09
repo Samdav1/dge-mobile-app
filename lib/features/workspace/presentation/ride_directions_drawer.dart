@@ -1,24 +1,47 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show FutureProviderFamily;
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../core/widgets/button_loading_label.dart';
+import '../../../core/widgets/dge_app_bar.dart';
+import '../data/google_ride_maps.dart';
 import '../data/ride_directions.dart';
 import '../data/workspace_api.dart';
 import 'ride_map.dart';
 import 'workspace_ui.dart';
+import 'ride_ui.dart';
+
+const _routePath = String.fromEnvironment('DGE_RIDE_ROUTE_PATH');
+
+final FutureProviderFamily<RideDirections?, (LatLng, LatLng)>
+rideDirectionsProvider = FutureProvider.autoDispose
+    .family<RideDirections?, (LatLng, LatLng)>((ref, pair) async {
+      final maps = ref.watch(ridePlacesProvider);
+      if (maps != null) return await maps.directions(pair.$1, pair.$2);
+      if (rideRoutingPath(_routePath) == null) return null;
+      return await fetchRideDirections(
+        ref.watch(workspaceApiProvider),
+        _routePath,
+        pair.$1,
+        pair.$2,
+      );
+    }, retry: (_, _) => null);
 
 class RideDirectionsDrawer extends ConsumerStatefulWidget {
-  const RideDirectionsDrawer({required this.destination, super.key});
+  const RideDirectionsDrawer({
+    required this.destination,
+    this.showCompletion = false,
+    super.key,
+  });
 
-  static const _path = String.fromEnvironment('DGE_RIDE_ROUTE_PATH');
-
-  static bool get configured => rideRoutingPath(_path) != null;
+  static bool get configured =>
+      googleRideMapEnabled || rideRoutingPath(_routePath) != null;
 
   final LatLng destination;
+  final bool showCompletion;
 
   @override
   ConsumerState<RideDirectionsDrawer> createState() =>
@@ -118,12 +141,10 @@ class _RideDirectionsDrawerState extends ConsumerState<RideDirectionsDrawer>
         );
       }
       final origin = LatLng(current.latitude, current.longitude);
-      final route = await fetchRideDirections(
-        api,
-        RideDirectionsDrawer._path,
-        origin,
-        widget.destination,
-      );
+      final maps = ref.read(ridePlacesProvider);
+      final route = await (maps == null
+          ? fetchRideDirections(api, _routePath, origin, widget.destination)
+          : maps.directions(origin, widget.destination));
       if (!mounted ||
           generation != _generation ||
           !identical(ref.read(workspaceApiProvider), api)) {
@@ -170,7 +191,11 @@ class _RideDirectionsDrawerState extends ConsumerState<RideDirectionsDrawer>
       return;
     }
     final point = LatLng(position.latitude, position.longitude);
-    final maneuver = route.maneuvers[_next];
+    final maneuver = route.maneuvers.elementAtOrNull(_next);
+    if (maneuver == null) {
+      setState(() => _position = point);
+      return;
+    }
     final distance = Geolocator.distanceBetween(
       point.latitude,
       point.longitude,
@@ -190,71 +215,126 @@ class _RideDirectionsDrawerState extends ConsumerState<RideDirectionsDrawer>
   @override
   Widget build(BuildContext context) {
     final route = _route;
-    final colors = Theme.of(context).colorScheme;
-    return WorkspaceDrawer(
+    final maneuver = route?.maneuvers.elementAtOrNull(_next);
+    return RideDrawer(
       title: 'Ride Directions',
+      subtitle: route == null
+          ? 'Use your current location to get directions to the next stop.'
+          : null,
+      footer: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (widget.showCompletion)
+            RidePrimaryButton(
+              label: 'Review Trip Completion',
+              icon: Icons.check,
+              onPressed: () => Navigator.pop(context, true),
+            ),
+          if (widget.showCompletion && route != null)
+            TextButton.icon(
+              onPressed: _busy ? null : _load,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Reload Directions'),
+            )
+          else
+            RidePrimaryButton(
+              loading: _busy,
+              onPressed: _load,
+              icon: route == null ? Icons.my_location : Icons.refresh,
+              label: route == null ? 'Load Directions' : 'Reload Directions',
+            ),
+        ],
+      ),
       children: [
-        if (route == null)
-          const Text(
-            'Use your current location to get directions to the next stop.',
-          ),
         if (route != null) ...[
-          if (RideMap.configured)
+          if (maneuver != null)
+            RidePanel(
+              highlighted: true,
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.turn_right_outlined,
+                    color: dgeGold,
+                    size: 28,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (maneuver.meters case final meters?)
+                          Text(
+                            _distance(meters),
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                        Text(
+                          maneuver.instruction,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (RideMap.configured) ...[
+            const SizedBox(height: 10),
             RideMap(
               key: ValueKey(route.points),
               destination: widget.destination,
               driver: _position,
               driverLabel: 'Your location',
               route: route.points,
+              height: (MediaQuery.sizeOf(context).height * .42).clamp(
+                180.0,
+                350.0,
+              ),
             ),
-          const SizedBox(height: 8),
-          if (route.meters != null || route.seconds != null)
-            Text(
-              [
-                if (route.meters case final meters?) _distance(meters),
-                if (route.seconds case final seconds?)
-                  '${(seconds / 60).ceil()} min',
-              ].join(' · '),
-            ),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.directions_outlined, color: colors.primary),
-            title: Text(route.maneuvers[_next].instruction),
-            subtitle: const Text('Next instruction'),
-          ),
-          ExpansionTile(
-            title: const Text('All Directions'),
+          ],
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
             children: [
-              for (final (index, maneuver) in route.maneuvers.indexed)
-                ListTile(
-                  selected: index == _next,
-                  leading: Text('${index + 1}'),
-                  title: Text(maneuver.instruction),
-                  subtitle: maneuver.meters == null
-                      ? null
-                      : Text(_distance(maneuver.meters!)),
+              if (route.meters case final meters?)
+                rideBadge(
+                  context,
+                  Icons.route_outlined,
+                  '${_distance(meters)} total',
+                ),
+              if (route.seconds case final seconds?)
+                rideBadge(
+                  context,
+                  Icons.schedule_outlined,
+                  '${rideEta(seconds)} estimated',
                 ),
             ],
           ),
+          if (route.maneuvers.isNotEmpty)
+            ExpansionTile(
+              title: const Text('All Directions'),
+              children: [
+                for (final (index, maneuver) in route.maneuvers.indexed)
+                  ListTile(
+                    selected: index == _next,
+                    leading: Text('${index + 1}'),
+                    title: Text(maneuver.instruction),
+                    subtitle: maneuver.meters == null
+                        ? null
+                        : Text(_distance(maneuver.meters!)),
+                  ),
+              ],
+            ),
         ],
         if (_feedback case final feedback?)
           Semantics(liveRegion: true, child: Text(feedback)),
-        const SizedBox(height: 12),
-        FilledButton(
-          style: goldLoadingStyle(loading: _busy),
-          onPressed: _busy ? null : _load,
-          child: ButtonLoadingLabel(
-            loading: _busy,
-            label: route == null
-                ? 'Use Location and Load Directions'
-                : 'Reload Directions',
-          ),
-        ),
       ],
     );
   }
 }
 
-String _distance(num meters) => meters >= 1000
-    ? '${(meters / 1000).toStringAsFixed(1)} km'
+String _distance(num meters) => meters < 1
+    ? 'Here'
+    : meters >= 1000
+    ? rideDistance(meters / 1000)
     : '${meters.round()} m';

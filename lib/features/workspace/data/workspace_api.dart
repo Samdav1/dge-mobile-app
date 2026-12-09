@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:dio/dio.dart';
 
 typedef WorkspaceRow = Map<String, Object?>;
@@ -59,6 +61,13 @@ class WorkspaceApi {
 
   FormData form(Map<String, String> values) => FormData.fromMap(values);
 
+  Future<Uint8List> downloadBytes(String path) async {
+    final body = await _request(path, responseType: ResponseType.bytes);
+    if (body is Uint8List) return body;
+    if (body is List<int>) return Uint8List.fromList(body);
+    throw const WorkspaceFailure('Could not download the file.');
+  }
+
   Future<void> upload(
     String path, {
     String method = 'POST',
@@ -66,6 +75,7 @@ class WorkspaceApi {
     required String filename,
     required int length,
     required Stream<List<int>> Function() openRead,
+    DioMediaType? contentType,
     Map<String, String> fields = const {},
   }) async {
     await _request(
@@ -77,6 +87,7 @@ class WorkspaceApi {
           openRead,
           length,
           filename: filename,
+          contentType: contentType,
         ),
       }),
     );
@@ -87,6 +98,7 @@ class WorkspaceApi {
     String method = 'GET',
     Object? data,
     Map<String, Object?>? query,
+    ResponseType? responseType,
   }) async {
     if (_dio.options.baseUrl.isEmpty || _token.isEmpty) {
       throw const WorkspaceFailure(
@@ -100,6 +112,7 @@ class WorkspaceApi {
         queryParameters: query,
         options: Options(
           method: method,
+          responseType: responseType,
           headers: {'Authorization': 'Bearer $_token'},
         ),
       );

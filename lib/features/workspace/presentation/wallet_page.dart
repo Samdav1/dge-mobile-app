@@ -199,7 +199,7 @@ class _WorkspaceWalletState extends ConsumerState<WorkspaceWallet> {
                     ],
                   ),
                   transactions.when(
-                    loading: () => const LinearProgressIndicator(),
+                    loading: () => const _WalletLoadingLine(),
                     error: (_, _) => _WalletRetry(
                       label: 'Could not load transactions.',
                       onRetry: () =>
@@ -231,6 +231,20 @@ class _WorkspaceWalletState extends ConsumerState<WorkspaceWallet> {
       ),
     );
   }
+}
+
+class _WalletLoadingLine extends StatelessWidget {
+  const _WalletLoadingLine();
+
+  @override
+  Widget build(BuildContext context) => LinearProgressIndicator(
+    minHeight: 1,
+    color: dgeGold,
+    backgroundColor: dgeGold.withValues(alpha: .20),
+    trackGap: 0,
+    stopIndicatorRadius: 0,
+    semanticsLabel: 'Loading wallet',
+  );
 }
 
 class _WalletBalanceCard extends StatelessWidget {
@@ -364,8 +378,14 @@ class _WalletBalanceCard extends StatelessWidget {
                   ),
               ],
             ),
-            if (loading) const LinearProgressIndicator(color: dgeGold),
-            const Divider(color: Color(0xFF49443A), height: 24),
+            SizedBox(
+              height: 24,
+              child: Center(
+                child: loading
+                    ? const _WalletLoadingLine()
+                    : const Divider(color: Color(0xFF49443A), height: 1),
+              ),
+            ),
             Row(
               spacing: 8,
               children: [

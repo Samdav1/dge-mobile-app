@@ -217,6 +217,7 @@ typedef JobContract = ({
   String? currency,
   String? paymentMethod,
   String? payerId,
+  String? payerName,
   String? payeeId,
   String? provider,
   String? providerEmail,

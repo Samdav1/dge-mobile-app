@@ -9,9 +9,9 @@ import 'package:dge_app/features/ecosystem/presentation/service_category_icon.da
 import 'package:dge_app/features/workspace/data/workspace_api.dart';
 import 'package:dge_app/features/workspace/presentation/negotiations_page.dart';
 import 'package:dge_app/features/workspace/presentation/ride_booking.dart';
-import 'package:dge_app/features/workspace/presentation/ride_map.dart';
 import 'package:dge_app/features/workspace/presentation/workspace_ui.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -190,6 +190,7 @@ void main() {
               currency: 'NGN',
               paymentMethod: 'platform',
               payerId: 'buyer',
+              payerName: 'Client',
               payeeId: 'seller',
               provider: 'Rehack',
               providerEmail: null,
@@ -389,8 +390,9 @@ void main() {
       tester,
     ) async {
       await _phone(tester);
+      final providerView = mode == ThemeMode.dark;
       final JobContract held = (
-        id: 'escrow-1',
+        id: '46f63b1a-497b-40b7-b706-27a556af356b',
         title: 'Commercial office renovation and interior design',
         description: 'Office renovation',
         status: 'held',
@@ -398,6 +400,7 @@ void main() {
         currency: 'NGN',
         paymentMethod: 'platform',
         payerId: 'client',
+        payerName: 'Client',
         payeeId: 'provider',
         provider: 'Provider',
         providerEmail: null,
@@ -412,12 +415,38 @@ void main() {
           ),
         ],
       );
+      final workspace = Dio(BaseOptions(baseUrl: 'https://example.test/'));
+      addTearDown(workspace.close);
+      WorkspaceRow? requestedChat;
+      workspace.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            if (options.path == 'conversations/create_conversations') {
+              requestedChat = options.data as WorkspaceRow;
+            }
+            final response = switch (options.path) {
+              'users/me' => {'id': 'client'},
+              'conversations/create_conversations' => {'id': 'escrow-chat'},
+              'conversations/get_conversation_participant/escrow-chat' => [
+                {'user_id': 'provider', 'username': 'Provider'},
+              ],
+              _ => const <WorkspaceRow>[],
+            };
+            handler.resolve(Response(requestOptions: options, data: response));
+          },
+        ),
+      );
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            workspaceApiProvider.overrideWithValue(
+              WorkspaceApi(workspace, 'access'),
+            ),
             jobContractsProvider.overrideWith((ref) async => [held]),
             jobContractProvider.overrideWith((ref, id) async => held),
-            currentUserIdProvider.overrideWith((ref) async => 'client'),
+            currentUserIdProvider.overrideWith(
+              (ref) async => providerView ? 'provider' : 'client',
+            ),
           ],
           child: _app(
             mode,
@@ -426,11 +455,105 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ChoiceChip, 'Held'));
+      expect(find.text('TOTAL HELD IN ESCROW'), findsOneWidget);
+      expect(find.text('1 Active Contract'), findsOneWidget);
+      expect(find.text('Work submitted'), findsOneWidget);
+      expect(find.byIcon(Icons.shield_outlined), findsOneWidget);
+      expect(
+        tester.widget<Icon>(find.byIcon(Icons.shield_outlined)).color,
+        dgeGold,
+      );
+      expect(
+        find.widgetWithText(CircleAvatar, providerView ? 'C' : 'P'),
+        findsOneWidget,
+      );
+      final heldChip = find.widgetWithText(ChoiceChip, 'Held');
+      expect(tester.getSize(heldChip).height, 36);
+      expect(
+        find.descendant(of: heldChip, matching: find.text('1')),
+        findsOneWidget,
+      );
+      await tester.tap(heldChip);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('View Contract'));
+      expect(tester.widget<ChoiceChip>(heldChip).selectedColor, dgeGold);
+      await tester.binding.setSurfaceSize(const Size(320, 680));
+      await tester.pumpAndSettle();
+      final badgeText = find.text('Held in Escrow');
+      final badge = find.ancestor(
+        of: badgeText,
+        matching: find.byType(FittedBox),
+      );
+      final viewContract = find.widgetWithText(FilledButton, 'View Contract');
+      final paragraph = tester.renderObject<RenderParagraph>(badgeText);
+      final lines = paragraph
+          .getBoxesForSelection(
+            const TextSelection(baseOffset: 0, extentOffset: 14),
+          )
+          .map((box) => box.top)
+          .toSet();
+      expect(lines, hasLength(1));
+      expect(
+        tester.getRect(viewContract).right,
+        closeTo(tester.getRect(badge).right, 0.1),
+      );
+      await tester.tap(viewContract);
+      await tester.pumpAndSettle();
+      expect(find.text('Contract Summary'), findsOneWidget);
+      expect(find.text('Platform Escrow Vault'), findsOneWidget);
+      final summarySheet = find.byType(BottomSheet);
+      Finder summaryText(String text) =>
+          find.descendant(of: summarySheet, matching: find.text(text));
+      final amountLabel = summaryText('ESCROW AMOUNT');
+      final status = summaryText('Work submitted · Awaiting approval');
+      final message = summaryText('Message');
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.ancestor(of: message, matching: find.byType(FilledButton)),
+            )
+            .style
+            ?.backgroundColor
+            ?.resolve({}),
+        dgeGold,
+      );
+      final details = summaryText('Job Details');
+      expect(summaryText(providerView ? 'Client' : 'Provider'), findsWidgets);
+      expect(tester.widget<Text>(status).maxLines, 1);
+      expect(tester.widget<Text>(message).maxLines, 1);
+      expect(
+        tester.getTopLeft(amountLabel).dy,
+        lessThan(tester.getTopLeft(status).dy),
+      );
+      expect(tester.getCenter(message).dy, tester.getCenter(details).dy);
+      expect(
+        tester.getTopLeft(summaryText('DGE Smart Escrow Guarantee')).dy,
+        greaterThan(tester.getBottomLeft(details).dy),
+      );
+      await tester.tap(details);
+      await tester.binding.setSurfaceSize(const Size(390, 844));
       await tester.pumpAndSettle();
       expect(find.text('Escrow Contract Details'), findsOneWidget);
+      final contractId = find.text('46f63b1a…af356b');
+      expect(tester.widget<Text>(contractId).maxLines, 1);
+      expect(tester.widget<Text>(contractId).style?.fontFamily, 'monospace');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      String? copied;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map<Object?, Object?>)['text'] as String?;
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      final copyContract = find.byTooltip('Copy contract ID');
+      await tester.ensureVisible(copyContract);
+      await tester.tap(copyContract);
+      await tester.pumpAndSettle();
+      expect(copied, held.id);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
       expect(
         tester.widget<BottomSheet>(find.byType(BottomSheet)).backgroundColor,
         Colors.white,
@@ -443,14 +566,60 @@ void main() {
       expect(sheetTheme.dragHandleColor, dgeGold);
       expect(sheetTheme.shadowColor, dgeGold.withValues(alpha: .55));
       expect(tester.widget<BottomSheet>(sheet).elevation, greaterThan(0));
-      expect(find.text('JOB TIMELINE'), findsOneWidget);
-      expect(find.text('Held · Awaiting your approval'), findsOneWidget);
-      expect(find.text('Payment Released'), findsOneWidget);
+      expect(find.text('ESCROW STAGE FLOW'), findsOneWidget);
+      expect(find.text('Awaiting Review'), findsOneWidget);
+      expect(find.text('Completed'), findsOneWidget);
+      expect(
+        find.text(
+          providerView ? 'Work Submitted' : 'Approve & Release Payment',
+        ),
+        findsOneWidget,
+      );
       final timelineSurface = tester
-          .element(find.text('Escrow created'))
+          .element(find.text('Funds Held'))
           .findAncestorWidgetOfExactType<Material>()!;
       expect(timelineSurface.color, Colors.white);
       expect(timelineSurface.elevation, 0);
+      expect(
+        tester
+            .element(find.text('Awaiting Review'))
+            .findAncestorWidgetOfExactType<Material>(),
+        same(timelineSurface),
+      );
+      final stageCard = find
+          .ancestor(
+            of: find.text('Funds Held'),
+            matching: find.byType(Material),
+          )
+          .first;
+      expect(
+        find.descendant(
+          of: stageCard,
+          matching: find.byIcon(Icons.check_rounded),
+        ),
+        findsNWidgets(2),
+      );
+      final stageNodes = tester.widgetList<CircleAvatar>(
+        find.descendant(of: stageCard, matching: find.byType(CircleAvatar)),
+      );
+      expect(
+        stageNodes.where((node) => node.backgroundColor == dgeGold),
+        hasLength(3),
+      );
+      final messageProvider = find.byTooltip('Message provider');
+      if (providerView) {
+        expect(messageProvider, findsNothing);
+      } else {
+        await tester.ensureVisible(messageProvider);
+        await tester.pumpAndSettle();
+        await tester.tap(messageProvider);
+        await tester.pumpAndSettle();
+        expect(requestedChat?['recipient_id'], 'provider');
+        expect(find.text('No messages yet.'), findsOneWidget);
+        await tester.tap(find.byTooltip('Close conversation'));
+        await tester.pumpAndSettle();
+        expect(find.text('Escrow Contract Details'), findsOneWidget);
+      }
       final work = find.widgetWithText(ListTile, 'Attached deliverables');
       await tester.ensureVisible(work);
       await tester.pumpAndSettle();
@@ -474,53 +643,145 @@ void main() {
       await tester.ensureVisible(disputed);
       await tester.tap(disputed);
       await tester.pumpAndSettle();
-      expect(find.text('No disputed contracts'), findsOneWidget);
+      expect(find.text('No Escrow Contracts Found'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('accepted offer drawer fits at 390 px in $mode', (
+    testWidgets('negotiation breakdown overlays navigation in $mode', (
       tester,
     ) async {
       await _phone(tester);
       final dio = Dio(BaseOptions(baseUrl: 'https://example.test/'));
       addTearDown(dio.close);
+      var offerReads = 0;
       dio.interceptors.add(
         InterceptorsWrapper(
-          onRequest: (request, handler) => handler.resolve(
-            Response<Object?>(
-              requestOptions: request,
-              data: request.path == 'users/me'
-                  ? {'id': 'buyer'}
-                  : [
-                      {
-                        'id': 'offer',
-                        'initiator_id': 'seller',
-                        'receiver_id': 'buyer',
-                        'status': 'accepted',
-                        'services': {'name': 'Commercial office renovation'},
-                        'proposed_price_cents': 125000000,
-                        'payment_method': 'platform',
+          onRequest: (request, handler) {
+            if (request.path == 'price_negotiation/') offerReads++;
+            handler.resolve(
+              Response<Object?>(
+                requestOptions: request,
+                data: switch (request.path) {
+                  'users/me' => {'id': 'buyer'},
+                  'posted_jobs/listing' => {
+                    'title': 'Commercial office renovation',
+                  },
+                  'escrow/escrows/' => [
+                    {
+                      'id': 'escrow-1',
+                      'payment_negotiation_id': 'offer',
+                      'status': 'held',
+                    },
+                  ],
+                  'price_negotiation/' => [
+                    {
+                      'id': 'offer',
+                      'initiator_id': 'seller',
+                      'receiver_id': 'buyer',
+                      'status': 'accepted',
+                      'posted_job_id': 'listing',
+                      'services': {
+                        'name': 'Provider service',
+                        'user_id': 'seller',
                       },
-                    ],
-            ),
-          ),
+                      'initiator': {'username': 'Rehack'},
+                      'proposed_price_cents': 500000,
+                      'payment_method': 'platform',
+                      'message': 'I need this project.',
+                      'created_at': '2026-11-05T12:00:00Z',
+                    },
+                  ],
+                  _ => const <WorkspaceRow>[],
+                },
+              ),
+            );
+          },
         ),
       );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final haptics = <Object?>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'HapticFeedback.vibrate') {
+          haptics.add(call.arguments);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      var browsed = false;
+      const navigation = ValueKey('test-dashboard-navigation');
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
             workspaceApiProvider.overrideWithValue(WorkspaceApi(dio, 'token')),
           ],
-          child: _app(mode, const NegotiationsPage()),
+          child: _app(
+            mode,
+            NegotiationsPage(
+              navigation: const SizedBox(key: navigation, height: 81),
+              onBrowseJobs: () => browsed = true,
+            ),
+          ),
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Incoming Offers'));
+      expect(find.text('No Outgoing Negotiations'), findsOneWidget);
+      expect(
+        tester.getSize(find.widgetWithText(FilledButton, 'Apply Job')).height,
+        34,
+      );
+      expect(offerReads, 1);
+      await tester.drag(find.byType(RefreshIndicator), const Offset(0, 300));
       await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.chevron_right));
+      expect(offerReads, 2);
+      await tester.tap(find.text('Browse Open Jobs'));
+      expect(browsed, isTrue);
+      await tester.tap(find.text('Incoming Offers (1)'));
       await tester.pumpAndSettle();
-      expect(find.text('Accepted Offer'), findsOneWidget);
+      expect(find.text('Commercial office renovation'), findsOneWidget);
+      expect(find.text('Provider service'), findsNothing);
+      expect(find.text('I need this project.'), findsOneWidget);
+      expect(find.text('Platform Escrow • Nov 5, 2026'), findsOneWidget);
+      expect(find.text('NGN 5,000.00'), findsOneWidget);
+      final navBottom = tester.getBottomLeft(find.byKey(navigation)).dy;
+      await tester.tap(find.byTooltip('Negotiation details'));
+      await tester.pumpAndSettle();
+      expect(find.text('Negotiation Breakdown'), findsOneWidget);
       expect(find.text('Agreed price'), findsOneWidget);
+      expect(find.text('Message Provider').hitTestable(), findsOneWidget);
+      expect(
+        tester.getBottomLeft(find.byType(BottomSheet)).dy,
+        closeTo(navBottom, .1),
+      );
+      final sheet = find.byType(BottomSheet);
+      final sheetRect = tester.getRect(sheet);
+      Finder inSheet(String label) =>
+          find.descendant(of: sheet, matching: find.text(label));
+      expect(inSheet('NGN 5,000.00'), findsOneWidget);
+      expect(inSheet('Rehack'), findsOneWidget);
+      expect(find.widgetWithText(CircleAvatar, 'R'), findsOneWidget);
+      expect(inSheet('Provider'), findsOneWidget);
+      expect(inSheet('View Contract').hitTestable(), findsOneWidget);
+      expect(
+        tester
+            .widgetList<CircleAvatar>(
+              find.descendant(of: sheet, matching: find.byType(CircleAvatar)),
+            )
+            .where((avatar) => avatar.backgroundColor == dgeGold),
+        hasLength(3),
+      );
+      expect(haptics, [
+        'HapticFeedbackType.lightImpact',
+        'HapticFeedbackType.lightImpact',
+      ]);
+      await tester.dragFrom(
+        sheetRect.topCenter.translate(0, 20),
+        const Offset(0, 400),
+      );
+      await tester.pumpAndSettle();
+      expect(sheet, findsNothing);
+      expect(find.text('Incoming Offers (1)'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -529,18 +790,12 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(child: _app(mode, const Scaffold(body: RideBooking()))),
       );
-      if (RideMap.configured) {
-        final map = find.byType(RideMap);
-        final center = tester.getCenter(map);
-        await tester.tapAt(center - const Offset(25, 20));
-        await tester.pumpAndSettle();
-        await tester.tapAt(center + const Offset(25, 20));
-        await tester.pumpAndSettle();
-        expect(tester.widget<RideMap>(map).pickup, isNotNull);
-        expect(tester.widget<RideMap>(map).destination, isNotNull);
-      }
-      await tester.ensureVisible(find.text('Find Drivers'));
-      expect(find.text('Find Drivers').hitTestable(), findsOneWidget);
+      expect(
+        find.byTooltip('Use current location').hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.text('See Available Drivers').hitTestable(), findsOneWidget);
+      expect(find.text('Pickup latitude'), findsNothing);
       expect(tester.takeException(), isNull);
     });
   }

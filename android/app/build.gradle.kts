@@ -1,8 +1,17 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+val googleMapsKey = providers.gradleProperty("dart-defines").orNull
+    ?.split(",")
+    ?.map { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }
+    ?.firstOrNull { it.startsWith("DGE_GOOGLE_MAPS_KEY=") }
+    ?.substringAfter("=")
+    .orEmpty()
 
 android {
     namespace = "com.example.dge_app"
@@ -16,6 +25,7 @@ android {
 
     defaultConfig {
         applicationId = "com.dge.app"
+        manifestPlaceholders["dgeGoogleMapsKey"] = googleMapsKey
         manifestPlaceholders["appAuthRedirectScheme"] = "com.dge.app"
         manifestPlaceholders["dgeResetLinkHost"] =
             providers.environmentVariable("DGE_RESET_LINK_HOST").orElse("reset.dge.invalid").get()

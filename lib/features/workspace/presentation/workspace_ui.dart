@@ -68,11 +68,13 @@ class WorkspaceDrawer extends StatelessWidget {
   const WorkspaceDrawer({
     required this.title,
     required this.children,
+    this.closeEnabled = true,
     super.key,
   });
 
   final String title;
   final List<Widget> children;
+  final bool closeEnabled;
 
   @override
   Widget build(BuildContext context) => SafeArea(
@@ -92,7 +94,7 @@ class WorkspaceDrawer extends StatelessWidget {
               child: Text(title, style: Theme.of(context).textTheme.titleLarge),
             ),
             IconButton(
-              onPressed: () => Navigator.pop(context),
+              onPressed: closeEnabled ? () => Navigator.pop(context) : null,
               icon: const Icon(Icons.close),
               tooltip: 'Close',
             ),

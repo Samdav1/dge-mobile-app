@@ -36,50 +36,115 @@ class PostedJobHero extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final placeholder = DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: dark
-              ? const [Color(0xFF242424), Color(0xFF383838)]
-              : const [Colors.white, Color(0xFFF0F0F0)],
-        ),
-      ),
-      child: const Center(child: Icon(Icons.image_outlined, color: dgeGold)),
+    final category = _JobHeaderPill(
+      label: job.category ?? 'Service job',
+      background: dark ? const Color(0xFF353535) : const Color(0xFFF3F1EC),
+      foreground: Theme.of(context).colorScheme.onSurfaceVariant,
     );
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(12),
-      child: SizedBox(
-        width: double.infinity,
-        height: 142,
-        child: Stack(
-          fit: StackFit.expand,
+    final status = job.status.replaceAll('_', ' ').trim();
+    final open = status.toLowerCase() == 'open';
+    final label = status.isEmpty
+        ? 'Status unavailable'
+        : '${status[0].toUpperCase()}${status.substring(1)}';
+    Widget statusPill({bool onPhoto = false}) => _JobHeaderPill(
+      label: label,
+      showDot: open,
+      background: onPhoto
+          ? Colors.white.withValues(alpha: .94)
+          : open
+          ? (dark ? const Color(0xFF12362B) : const Color(0xFFECFDF5))
+          : (dark ? const Color(0xFF353535) : const Color(0xFFF3F1EC)),
+      foreground: open
+          ? (dark && !onPhoto
+                ? const Color(0xFF6EE7B7)
+                : const Color(0xFF047857))
+          : (onPhoto
+                ? const Color(0xFF353535)
+                : Theme.of(context).colorScheme.onSurfaceVariant),
+    );
+
+    final fallback = Wrap(
+      spacing: 6,
+      runSpacing: 5,
+      children: [statusPill(), category],
+    );
+    final image = job.image;
+    if (image == null) return fallback;
+    return Image.network(
+      image.toString(),
+      width: double.infinity,
+      height: 140,
+      fit: BoxFit.cover,
+      cacheWidth: 760,
+      errorBuilder: (_, _, _) => fallback,
+      frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+        if (frame == null && !wasSynchronouslyLoaded) return fallback;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 8,
           children: [
-            if (job.image case final image?)
-              Image.network(
-                image.toString(),
-                fit: BoxFit.cover,
-                cacheWidth: 760,
-                errorBuilder: (_, _, _) => placeholder,
-              )
-            else
-              placeholder,
-            PositionedDirectional(
-              top: 8,
-              end: 8,
-              child: Chip(label: Text(job.status.toUpperCase())),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Stack(
+                children: [
+                  child,
+                  PositionedDirectional(
+                    top: 8,
+                    end: 8,
+                    start: 8,
+                    child: Align(
+                      alignment: AlignmentDirectional.topEnd,
+                      child: statusPill(onPhoto: true),
+                    ),
+                  ),
+                ],
+              ),
             ),
-            PositionedDirectional(
-              bottom: 8,
-              start: 8,
-              child: Chip(label: Text(job.category ?? 'Service job')),
-            ),
+            category,
           ],
-        ),
-      ),
+        );
+      },
     );
   }
+}
+
+class _JobHeaderPill extends StatelessWidget {
+  const _JobHeaderPill({
+    required this.label,
+    required this.background,
+    required this.foreground,
+    this.showDot = false,
+  });
+
+  final String label;
+  final Color background;
+  final Color foreground;
+  final bool showDot;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: ShapeDecoration(
+      color: background,
+      shape: const StadiumBorder(),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 5,
+        children: [
+          if (showDot) Icon(Icons.circle, size: 6, color: foreground),
+          Flexible(
+            child: Text(
+              label,
+              style: Theme.of(context).textTheme.labelMedium
+                  ?.copyWith(color: foreground),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 class PostedJobDetailsSheet extends ConsumerWidget {

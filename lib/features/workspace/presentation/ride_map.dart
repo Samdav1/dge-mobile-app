@@ -1,12 +1,19 @@
+import 'dart:async';
+
 import 'package:flutter_map/flutter_map.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart' as google;
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
-class RideMap extends StatelessWidget {
+import '../../../core/widgets/dge_app_bar.dart';
+import '../data/google_ride_maps.dart';
+
+class RideMap extends StatefulWidget {
   const RideMap({
     this.pickup,
     this.destination,
     this.driver,
+    this.nearbyDrivers = const [],
     this.driverLabel = 'Last reported driver position',
     this.route = const [],
     this.onTap,
@@ -15,91 +22,307 @@ class RideMap extends StatelessWidget {
   });
 
   static const _tiles = String.fromEnvironment('DGE_MAP_TILE_URL');
+  static const _darkTiles = String.fromEnvironment('DGE_MAP_DARK_TILE_URL');
   static const _attribution = String.fromEnvironment('DGE_MAP_ATTRIBUTION');
 
   static bool get configured =>
-      _tiles.startsWith('https://') && _attribution.isNotEmpty;
+      googleRideMapEnabled ||
+      (_tiles.startsWith('https://') && _attribution.isNotEmpty);
 
   final LatLng? pickup;
   final LatLng? destination;
   final LatLng? driver;
+  final List<LatLng> nearbyDrivers;
   final String driverLabel;
   final List<LatLng> route;
   final ValueChanged<LatLng>? onTap;
   final double? height;
 
   @override
+  State<RideMap> createState() => _RideMapState();
+}
+
+class _RideMapState extends State<RideMap> {
+  final _controller = MapController();
+  static const _routeGold = Color(0xFFB88A1E);
+  google.GoogleMapController? _googleController;
+  bool? _dark;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _dark ??= Theme.of(context).brightness == Brightness.dark;
+  }
+
+  @override
+  void didUpdateWidget(covariant RideMap oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final firstRoute = oldWidget.route.isEmpty && widget.route.isNotEmpty;
+    final firstDriver = oldWidget.driver == null && widget.driver != null;
+    if ((firstRoute || firstDriver) && widget.onTap == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _recenter(_points);
+      });
+    }
+  }
+
+  List<LatLng> get _points => {
+    ...[widget.pickup, widget.destination, widget.driver].nonNulls,
+    ...widget.route,
+  }.toList();
+
+  google.LatLng _googlePoint(LatLng point) =>
+      google.LatLng(point.latitude, point.longitude);
+
+  Future<void> _fitGoogle(List<LatLng> points) async {
+    final controller = _googleController;
+    if (controller == null || points.isEmpty) return;
+    var south = points.first.latitude;
+    var west = points.first.longitude;
+    var north = south;
+    var east = west;
+    for (final point in points.skip(1)) {
+      if (point.latitude < south) south = point.latitude;
+      if (point.latitude > north) north = point.latitude;
+      if (point.longitude < west) west = point.longitude;
+      if (point.longitude > east) east = point.longitude;
+    }
+    if (south == north && west == east || east - west > 180) {
+      await controller.animateCamera(
+        google.CameraUpdate.newLatLngZoom(_googlePoint(points.first), 15),
+      );
+      return;
+    }
+    await controller.animateCamera(
+      google.CameraUpdate.newLatLngBounds(
+        google.LatLngBounds(
+          southwest: google.LatLng(south, west),
+          northeast: google.LatLng(north, east),
+        ),
+        34,
+      ),
+    );
+  }
+
+  google.Marker _marker(String id, LatLng point, String label, double hue) =>
+      google.Marker(
+        markerId: google.MarkerId(id),
+        position: _googlePoint(point),
+        infoWindow: google.InfoWindow(title: label),
+        icon: google.BitmapDescriptor.defaultMarkerWithHue(hue),
+      );
+
+  Widget _nativeMap(List<LatLng> points) => Stack(
+    children: [
+      Positioned.fill(
+        child: google.GoogleMap(
+          initialCameraPosition: google.CameraPosition(
+            target: _googlePoint(
+              points.firstOrNull ?? const LatLng(6.5244, 3.3792),
+            ),
+            zoom: points.isEmpty ? 12 : 15,
+          ),
+          style: _dark == true ? _darkStyle : null,
+          mapToolbarEnabled: false,
+          myLocationButtonEnabled: false,
+          zoomControlsEnabled: false,
+          onMapCreated: (controller) {
+            _googleController = controller;
+            if (points.length > 1 && widget.onTap == null) {
+              unawaited(_fitGoogle(points));
+            }
+          },
+          onTap: widget.onTap == null
+              ? null
+              : (point) =>
+                    widget.onTap!(LatLng(point.latitude, point.longitude)),
+          markers: {
+            if (widget.pickup case final point?)
+              _marker('pickup', point, 'Pickup', 43),
+            if (widget.destination case final point?)
+              _marker('destination', point, 'Destination', 0),
+            if (widget.driver case final point?)
+              _marker('driver', point, widget.driverLabel, 43),
+            for (final (index, point) in widget.nearbyDrivers.indexed)
+              if (point != widget.driver)
+                _marker('nearby-$index', point, 'Available driver', 43),
+          },
+          polylines: {
+            if (widget.route.length > 1)
+              google.Polyline(
+                polylineId: const google.PolylineId('driving-route'),
+                points: widget.route.map(_googlePoint).toList(),
+                color: _routeGold,
+                width: 4,
+                startCap: google.Cap.roundCap,
+                endCap: google.Cap.roundCap,
+                jointType: google.JointType.round,
+              ),
+          },
+        ),
+      ),
+      if (points.isNotEmpty)
+        PositionedDirectional(
+          end: 10,
+          bottom: 26,
+          child: IconButton.filledTonal(
+            onPressed: () => _fitGoogle(points),
+            icon: const Icon(Icons.my_location, size: 18),
+            tooltip: 'Recenter map',
+          ),
+        ),
+    ],
+  );
+
+  static const _darkStyle = '''
+[
+  {"elementType":"geometry","stylers":[{"color":"#202124"}]},
+  {"elementType":"labels.text.stroke","stylers":[{"color":"#202124"}]},
+  {"elementType":"labels.text.fill","stylers":[{"color":"#b3b6bb"}]},
+  {"featureType":"road","elementType":"geometry","stylers":[{"color":"#3c4043"}]},
+  {"featureType":"road.highway","elementType":"geometry","stylers":[{"color":"#585149"}]},
+  {"featureType":"water","elementType":"geometry","stylers":[{"color":"#141e2a"}]},
+  {"featureType":"poi","elementType":"labels.icon","stylers":[{"visibility":"off"}]}
+]
+''';
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _recenter(List<LatLng> points) {
+    if (points.isEmpty) return;
+    if (googleRideMapEnabled) {
+      unawaited(_fitGoogle(points));
+      return;
+    }
+    _controller.fitCamera(
+      CameraFit.coordinates(
+        coordinates: points,
+        padding: const EdgeInsets.all(34),
+        maxZoom: 15,
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final points = {
-      ...[pickup, destination, driver].nonNulls,
-      ...route,
-    }.toList();
+    final points = _points;
     return ClipRRect(
       borderRadius: BorderRadius.circular(14),
       child: SizedBox(
-        height: height ?? (onTap == null ? 270 : 370),
-        child: FlutterMap(
-          options: MapOptions(
-            initialCenter: points.firstOrNull ?? const LatLng(6.5244, 3.3792),
-            initialZoom: 12,
-            initialCameraFit: onTap == null && points.length > 1
-                ? CameraFit.coordinates(
-                    coordinates: points,
-                    padding: const EdgeInsets.all(34),
-                    maxZoom: 15,
-                  )
-                : null,
-            onTap: onTap == null ? null : (_, point) => onTap!(point),
-          ),
-          children: [
-            TileLayer(urlTemplate: _tiles, userAgentPackageName: 'com.dge.app'),
-            if (route.length > 1)
-              PolylineLayer(
-                polylines: [
-                  Polyline(
-                    points: route,
-                    color: Theme.of(context).colorScheme.primary,
-                    strokeWidth: 5,
+        height: widget.height ?? (widget.onTap == null ? 270 : 370),
+        child: googleRideMapEnabled
+            ? _nativeMap(points)
+            : FlutterMap(
+                mapController: _controller,
+                options: MapOptions(
+                  initialCenter:
+                      points.firstOrNull ?? const LatLng(6.5244, 3.3792),
+                  initialZoom: 12,
+                  initialCameraFit: widget.onTap == null && points.length > 1
+                      ? CameraFit.coordinates(
+                          coordinates: points,
+                          padding: const EdgeInsets.all(34),
+                          maxZoom: 15,
+                        )
+                      : null,
+                  onTap: widget.onTap == null
+                      ? null
+                      : (_, point) => widget.onTap!(point),
+                ),
+                children: [
+                  TileLayer(
+                    urlTemplate:
+                        _dark == true &&
+                            RideMap._darkTiles.startsWith('https://')
+                        ? RideMap._darkTiles
+                        : RideMap._tiles,
+                    userAgentPackageName: 'com.dge.app',
+                  ),
+                  if (widget.route.length > 1)
+                    PolylineLayer(
+                      polylines: [
+                        Polyline(
+                          points: widget.route,
+                          color: _routeGold,
+                          strokeWidth: 4,
+                        ),
+                      ],
+                    ),
+                  MarkerLayer(
+                    markers: [
+                      if (widget.pickup case final point?)
+                        Marker(
+                          point: point,
+                          child: const Tooltip(
+                            message: 'Pickup',
+                            child: Icon(Icons.location_on, color: dgeGold),
+                          ),
+                        ),
+                      if (widget.destination case final point?)
+                        Marker(
+                          point: point,
+                          child: const Tooltip(
+                            message: 'Destination',
+                            child: Icon(Icons.flag, color: Color(0xFF423E34)),
+                          ),
+                        ),
+                      for (final point in widget.nearbyDrivers)
+                        if (point != widget.driver)
+                          Marker(
+                            point: point,
+                            child: const Tooltip(
+                              message: 'Available driver',
+                              child: Icon(
+                                Icons.local_taxi_outlined,
+                                color: dgeGold,
+                              ),
+                            ),
+                          ),
+                      if (widget.driver case final point?)
+                        Marker(
+                          point: point,
+                          child: Tooltip(
+                            message: widget.driverLabel,
+                            child: Container(
+                              decoration: const BoxDecoration(
+                                color: dgeGold,
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(
+                                Icons.local_taxi,
+                                color: Colors.white,
+                                size: 19,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (points.isNotEmpty)
+                    Align(
+                      alignment: Alignment.bottomLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(8, 0, 0, 18),
+                        child: IconButton.filledTonal(
+                          onPressed: () => _recenter(points),
+                          icon: const Icon(Icons.my_location, size: 18),
+                          tooltip: 'Recenter map',
+                        ),
+                      ),
+                    ),
+                  Align(
+                    alignment: Alignment.bottomRight,
+                    child: ColoredBox(
+                      color: Theme.of(context).colorScheme.surface,
+                      child: const Text(RideMap._attribution),
+                    ),
                   ),
                 ],
               ),
-            MarkerLayer(
-              markers: [
-                if (pickup case final point?)
-                  Marker(
-                    point: point,
-                    child: const Tooltip(
-                      message: 'Pickup',
-                      child: Icon(Icons.location_on, color: Colors.green),
-                    ),
-                  ),
-                if (destination case final point?)
-                  Marker(
-                    point: point,
-                    child: const Tooltip(
-                      message: 'Destination',
-                      child: Icon(Icons.flag, color: Colors.red),
-                    ),
-                  ),
-                if (driver case final point?)
-                  Marker(
-                    point: point,
-                    child: Tooltip(
-                      message: driverLabel,
-                      child: const Icon(Icons.local_taxi, color: Colors.blue),
-                    ),
-                  ),
-              ],
-            ),
-            Align(
-              alignment: Alignment.bottomRight,
-              child: ColoredBox(
-                color: Theme.of(context).colorScheme.surface,
-                child: const Text(_attribution),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }

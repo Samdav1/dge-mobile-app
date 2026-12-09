@@ -197,12 +197,14 @@ class ApiEcosystemRepository implements EcosystemRepository {
       _map(negotiation['initiator']),
       _map(negotiation['receiver']),
     ];
-    final provider = payeeId == null
-        ? const <String, Object?>{}
+    final payerId = _string(payer['user_id']);
+    Map<String, Object?> participant(String? id) => id == null
+        ? const {}
         : participants.firstWhere(
-            (user) => user['id'] == payeeId,
+            (user) => user['id'] == id,
             orElse: () => const {},
           );
+    final provider = participant(payeeId);
     final amount = _int(row['amount_cents']);
     if (amount == null || amount < 0) {
       throw const EcosystemFailure(
@@ -217,7 +219,8 @@ class ApiEcosystemRepository implements EcosystemRepository {
       amountCents: amount,
       currency: _string(payer['currency']) ?? _string(payee['currency']),
       paymentMethod: _string(row['payment_method']),
-      payerId: _string(payer['user_id']),
+      payerId: payerId,
+      payerName: _string(participant(payerId)['username']),
       payeeId: payeeId,
       provider: _string(provider['username']) ?? _string(service['username']),
       providerEmail: _string(provider['email']),

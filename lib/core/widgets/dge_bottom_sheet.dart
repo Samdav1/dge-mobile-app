@@ -9,11 +9,13 @@ Future<T?> showDgeBottomSheet<T>({
   bool isDismissible = true,
   bool enableDrag = true,
   bool showDragHandle = true,
+  bool useRootNavigator = false,
 }) => showModalBottomSheet<T>(
   context: context,
   backgroundColor: Colors.white,
   useSafeArea: true,
   isScrollControlled: true,
+  useRootNavigator: useRootNavigator,
   showDragHandle: showDragHandle,
   isDismissible: isDismissible,
   enableDrag: enableDrag,

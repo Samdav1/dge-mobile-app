@@ -25,19 +25,11 @@ class JobBoard extends ConsumerStatefulWidget {
 
 class _JobBoardState extends ConsumerState<JobBoard> {
   final _search = TextEditingController();
-  final _country = TextEditingController();
-  final _state = TextEditingController();
-  final _city = TextEditingController();
-  String? _categoryId;
-  bool _showFilters = true;
-  bool _nearMe = false;
   bool _recentFirst = true;
 
   @override
   void dispose() {
-    for (final controller in [_search, _country, _state, _city]) {
-      controller.dispose();
-    }
+    _search.dispose();
     super.dispose();
   }
 
@@ -65,19 +57,30 @@ class _JobBoardState extends ConsumerState<JobBoard> {
     nearMe: false,
   );
 
-  void _applyFilters() {
+  void _applySearch({bool? nearMe}) {
     FocusScope.of(context).unfocus();
     setState(() {
       _query = (
         search: _search.text.trim(),
-        country: _country.text.trim(),
-        state: _state.text.trim(),
-        city: _city.text.trim(),
-        categoryId: _categoryId,
+        country: _query.country,
+        state: _query.state,
+        city: _query.city,
+        categoryId: _query.categoryId,
         mine: widget.mine,
-        nearMe: _nearMe,
+        nearMe: nearMe ?? _query.nearMe,
       );
     });
+  }
+
+  Future<void> _openFilters() async {
+    FocusScope.of(context).unfocus();
+    final filters = await showDgeBottomSheet<JobQuery>(
+      context: context,
+      builder: (_) =>
+          _JobFiltersDrawer(query: _query, search: _search.text.trim()),
+    );
+    if (!mounted || filters == null) return;
+    setState(() => _query = filters);
   }
 
   Future<void> _openJob(PostedJob job) async {
@@ -124,84 +127,45 @@ class _JobBoardState extends ConsumerState<JobBoard> {
               controller: _search,
               hintText: 'Search open jobs',
               leading: const Icon(Icons.search),
-              onSubmitted: (_) => _applyFilters(),
+              onSubmitted: (_) => _applySearch(),
               trailing: [
                 IconButton(
                   tooltip: 'Apply job search',
-                  onPressed: _applyFilters,
+                  onPressed: _applySearch,
                   icon: const Icon(Icons.arrow_forward),
                 ),
               ],
               elevation: const WidgetStatePropertyAll(0),
             ),
             const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              children: [
-                FilterChip(
-                  label: const Text('Filters'),
-                  avatar: const Icon(Icons.tune, size: 16),
-                  selected: _showFilters,
-                  onSelected: (value) => setState(() => _showFilters = value),
-                ),
-                FilterChip(
-                  label: const Text('Jobs Near Me'),
-                  avatar: const Icon(Icons.near_me_outlined, size: 16),
-                  selected: _nearMe,
-                  onSelected: (value) {
-                    _nearMe = value;
-                    _applyFilters();
-                  },
-                ),
-                ActionChip(
-                  avatar: const Icon(Icons.location_on_outlined, size: 16),
-                  label: Text(location.isEmpty ? 'All locations' : location),
-                  onPressed: () => setState(() => _showFilters = !_showFilters),
-                ),
-              ],
-            ),
-            if (_showFilters)
-              _Surface(
-                child: Column(
+            SizedBox(
+              height: 36,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  spacing: 8,
                   children: [
-                    _CategoryPicker(
-                      value: _categoryId,
-                      onChanged: (value) => setState(() => _categoryId = value),
+                    _JobQuickFilter(
+                      label: 'Filters',
+                      icon: Icons.tune,
+                      selected: query.categoryId != null || location.isNotEmpty,
+                      onPressed: _openFilters,
                     ),
-                    _input(_country, 'Country'),
-                    _input(_state, 'State'),
-                    _input(_city, 'City / Area'),
-                    Wrap(
-                      spacing: 6,
-                      children: [
-                        for (final city in [
-                          'Lagos',
-                          'Abuja',
-                          'Port Harcourt',
-                          'Ibadan',
-                        ])
-                          ActionChip(
-                            label: Text(city),
-                            onPressed: () {
-                              _country.text = 'Nigeria';
-                              _state.clear();
-                              _city.text = city;
-                              _nearMe = false;
-                              _applyFilters();
-                            },
-                          ),
-                      ],
+                    _JobQuickFilter(
+                      label: 'Jobs Near Me',
+                      icon: Icons.near_me_outlined,
+                      selected: query.nearMe,
+                      onPressed: () => _applySearch(nearMe: !query.nearMe),
                     ),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: FilledButton(
-                        onPressed: _applyFilters,
-                        child: const Text('Apply filters'),
-                      ),
+                    _JobQuickFilter(
+                      label: location.isEmpty ? 'All locations' : location,
+                      icon: Icons.location_on_outlined,
+                      onPressed: _openFilters,
                     ),
                   ],
                 ),
               ),
+            ),
           ],
           const SizedBox(height: 12),
           jobs.when(
@@ -229,6 +193,7 @@ class _JobBoardState extends ConsumerState<JobBoard> {
   }
 
   Widget _jobCards(List<PostedJob> jobs) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final sorted = [...jobs]
       ..sort(
         (a, b) => _recentFirst
@@ -284,24 +249,39 @@ class _JobBoardState extends ConsumerState<JobBoard> {
                       ),
                   ],
                 ),
-                if (jobLocationLabel(job.description).isNotEmpty)
-                  Row(
-                    spacing: 5,
-                    children: [
-                      const Icon(
-                        Icons.place_outlined,
-                        color: dgeGold,
-                        size: 16,
-                      ),
-                      Expanded(child: Text(jobLocationLabel(job.description))),
-                    ],
-                  ),
+                _JobCardLocation(job: job),
                 if (jobDescription(job.description).isNotEmpty)
                   JobCardNote(text: jobDescription(job.description)),
-                JobCardMetadata(
-                  name: job.poster,
-                  role: 'Posted by',
-                  date: jobDate(context, job),
+                Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: dark
+                      ? const Color(0xFF414141)
+                      : const Color(0xFFF1EFEA),
+                ),
+                Row(
+                  spacing: 8,
+                  children: [
+                    Expanded(
+                      child: JobCardMetadata(
+                        name: job.poster,
+                        role: 'Posted by',
+                        date: null,
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => _openJob(job),
+                      style: TextButton.styleFrom(
+                        backgroundColor: dgeGold,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(0, 36),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                      ),
+                      iconAlignment: IconAlignment.end,
+                      icon: const Icon(Icons.arrow_forward, size: 15),
+                      label: const Text('View Job'),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -765,33 +745,234 @@ class _EditServicePageState extends ConsumerState<_EditServicePage> {
   }
 }
 
-class _CategoryPicker extends ConsumerWidget {
-  const _CategoryPicker({required this.value, required this.onChanged});
+class _JobQuickFilter extends StatelessWidget {
+  const _JobQuickFilter({
+    required this.label,
+    required this.icon,
+    required this.onPressed,
+    this.selected = false,
+  });
 
-  final String? value;
-  final ValueChanged<String?>? onChanged;
+  final String label;
+  final IconData icon;
+  final VoidCallback onPressed;
+  final bool selected;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => ref
-      .watch(categoriesProvider)
-      .when(
-        loading: _loading,
-        error: (error, _) =>
-            _error(error, () => ref.invalidate(categoriesProvider)),
-        data: (categories) => DropdownButtonFormField<String>(
-          initialValue: categories.any((category) => category.id == value)
-              ? value
-              : null,
-          decoration: const InputDecoration(labelText: 'Service category'),
-          isExpanded: true,
-          onChanged: onChanged,
-          items: [
-            const DropdownMenuItem(child: Text('Select category')),
-            for (final category in categories)
-              DropdownMenuItem(value: category.id, child: Text(category.name)),
+  Widget build(BuildContext context) => Semantics(
+    selected: selected,
+    child: OutlinedButton.icon(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: selected
+            ? Colors.white
+            : Theme.of(context).colorScheme.onSurface,
+        backgroundColor: selected
+            ? dgeGold
+            : Theme.of(context).colorScheme.surface,
+        iconColor: selected ? Colors.white : dgeGold,
+        side: BorderSide(color: dgeGold.withValues(alpha: selected ? 1 : .3)),
+        minimumSize: const Size(0, 36),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      onPressed: onPressed,
+      icon: Icon(icon, size: 16),
+      label: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 180),
+        child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+    ),
+  );
+}
+
+class _JobCardLocation extends StatelessWidget {
+  const _JobCardLocation({required this.job});
+
+  final PostedJob job;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final location = jobLocationLabel(job.description);
+    return Row(
+      spacing: 5,
+      children: [
+        if (location.isNotEmpty) ...[
+          const Icon(Icons.place_outlined, color: dgeGold, size: 16),
+          Flexible(child: Text(location, style: theme.textTheme.bodySmall)),
+          Text('•', style: theme.textTheme.bodySmall),
+        ] else
+          const Icon(Icons.event_outlined, color: dgeGold, size: 16),
+        Flexible(
+          child: Text(
+            jobDate(context, job),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _JobFiltersDrawer extends ConsumerStatefulWidget {
+  const _JobFiltersDrawer({required this.query, required this.search});
+
+  final JobQuery query;
+  final String search;
+
+  @override
+  ConsumerState<_JobFiltersDrawer> createState() => _JobFiltersDrawerState();
+}
+
+class _JobFiltersDrawerState extends ConsumerState<_JobFiltersDrawer> {
+  late final _country = TextEditingController(text: widget.query.country);
+  late final _state = TextEditingController(text: widget.query.state);
+  late final _city = TextEditingController(text: widget.query.city);
+  late String? _categoryId = widget.query.categoryId;
+  late bool _nearMe = widget.query.nearMe;
+
+  @override
+  void dispose() {
+    _country.dispose();
+    _state.dispose();
+    _city.dispose();
+    super.dispose();
+  }
+
+  void _chooseCity(String city) {
+    FocusScope.of(context).unfocus();
+    _country.text = 'Nigeria';
+    _state.clear();
+    _city.text = city;
+    _nearMe = false;
+  }
+
+  void _submit({bool reset = false}) {
+    Navigator.pop<JobQuery>(context, (
+      search: widget.search,
+      country: reset ? '' : _country.text.trim(),
+      state: reset ? '' : _state.text.trim(),
+      city: reset ? '' : _city.text.trim(),
+      categoryId: reset ? null : _categoryId,
+      mine: widget.query.mine,
+      nearMe: !reset && _nearMe,
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final categories = ref.watch(categoriesProvider);
+    final theme = Theme.of(context);
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SafeArea(
+        top: false,
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text('Job Filters', style: theme.textTheme.titleLarge),
+                ),
+                IconButton(
+                  tooltip: 'Close',
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close, color: dgeGold),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            categories.when(
+              loading: _loading,
+              error: (error, _) =>
+                  _error(error, () => ref.invalidate(categoriesProvider)),
+              data: (rows) => DropdownButtonFormField<String>(
+                initialValue: rows.any((row) => row.id == _categoryId)
+                    ? _categoryId
+                    : null,
+                decoration: _filterDecoration('Service category'),
+                isExpanded: true,
+                onChanged: (value) => _categoryId = value,
+                items: [
+                  const DropdownMenuItem(child: Text('All categories')),
+                  for (final row in rows)
+                    DropdownMenuItem(
+                      value: row.id,
+                      child: Text(row.name, overflow: TextOverflow.ellipsis),
+                    ),
+                ],
+              ),
+            ),
+            for (final (controller, label) in [
+              (_country, 'Country'),
+              (_state, 'State'),
+              (_city, 'City / Area'),
+            ]) ...[
+              const SizedBox(height: 10),
+              TextField(
+                controller: controller,
+                textCapitalization: TextCapitalization.words,
+                onChanged: (_) => _nearMe = false,
+                decoration: _filterDecoration(label),
+              ),
+            ],
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              children: [
+                for (final city in [
+                  'Lagos',
+                  'Abuja',
+                  'Port Harcourt',
+                  'Ibadan',
+                ])
+                  ActionChip(
+                    label: Text(city),
+                    onPressed: () => _chooseCity(city),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              spacing: 8,
+              children: [
+                TextButton(
+                  onPressed: () => _submit(reset: true),
+                  child: const Text('Reset'),
+                ),
+                FilledButton(
+                  onPressed: _submit,
+                  child: const Text('Apply filters'),
+                ),
+              ],
+            ),
           ],
         ),
-      );
+      ),
+    );
+  }
+
+  InputDecoration _filterDecoration(String label) {
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(12),
+      borderSide: const BorderSide(color: Color(0xFFECE8E1)),
+    );
+    return InputDecoration(
+      labelText: label,
+      filled: true,
+      fillColor: const Color(0xFFF8F7F4),
+      border: border,
+      enabledBorder: border,
+      focusedBorder: border.copyWith(
+        borderSide: const BorderSide(color: dgeGold),
+      ),
+    );
+  }
 }
 
 class _PageIntro extends StatelessWidget {

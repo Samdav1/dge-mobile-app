@@ -11,10 +11,10 @@ import '../../../core/widgets/dge_app_bar.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../workspace/presentation/inbox_page.dart';
 import '../../workspace/presentation/negotiations_page.dart';
-import '../../workspace/presentation/profile_page.dart';
 import '../../workspace/presentation/rides_page.dart';
 import '../../workspace/presentation/wallet_page.dart';
 import '../domain/ecosystem_repository.dart';
+import 'account_page.dart';
 import 'ecosystem_providers.dart';
 import 'marketplace_pages.dart';
 import 'service_category_icon.dart';
@@ -135,54 +135,87 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
     );
   }
 
+  void _openRides() {
+    Navigator.of(context)
+        .push<void>(MaterialPageRoute<void>(builder: (_) => const RidesPage()));
+  }
+
   void _openAccount() {
-    Navigator.of(
-      context,
-    ).push<void>(MaterialPageRoute<void>(builder: (_) => const _AccountPage()));
+    final navigator = Navigator.of(context);
+    final dashboard = ModalRoute.of(context);
+    void openTab(int value) {
+      if (!mounted) return;
+      setState(() => _tab = value);
+      navigator.popUntil((route) => route == dashboard || route.isFirst);
+    }
+
+    navigator.push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => AccountPage(
+          navigation: _EcosystemNavigation(selected: _tab, onSelected: openTab),
+          onNegotiations: () => navigator.push<void>(
+            MaterialPageRoute<void>(
+              builder: (_) => NegotiationsPage(
+                navigation: _EcosystemNavigation(
+                  selected: 1,
+                  onSelected: openTab,
+                ),
+                onBrowseJobs: () => openTab(3),
+              ),
+            ),
+          ),
+          onBookRide: _openRides,
+          onNotifications: () => _openSection(EcosystemSection.notifications),
+          onEscrow: () => _openSection(EcosystemSection.escrow),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final inbox = _tab == 4;
+    final inboxCanvas = Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xFF141414)
+        : const Color(0xFFF2F4F6);
+    final actions = [
+      if (_tab == 0)
+        IconButton(
+          tooltip: 'Search services',
+          onPressed: () {
+            _scrollToTop();
+            _searchFocus.requestFocus();
+          },
+          icon: const Icon(Icons.search),
+        ),
+      IconButton(
+        tooltip: 'Notifications',
+        onPressed: () => _openSection(EcosystemSection.notifications),
+        icon: const Icon(Icons.notifications_outlined),
+      ),
+      IconButton(
+        tooltip: 'Account',
+        onPressed: _openAccount,
+        icon: const Icon(Icons.account_circle, color: dgeGold),
+      ),
+    ];
     return PopScope<void>(
       canPop: _tab != 0 || _categoryId == null,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop && _tab == 0 && _categoryId != null) _leaveCategory();
       },
       child: Scaffold(
-        backgroundColor: _tab == 2
+        backgroundColor: inbox
+            ? inboxCanvas
+            : _tab == 2
             ? WorkspaceWallet.canvasColor(context)
             : Theme.of(context).brightness == Brightness.dark
             ? const Color(0xFF191919)
             : const Color(0xFFF8F6FA),
         appBar: DgeAppBar(
-          title: [
-            'Ecosystem',
-            'My Jobs',
-            'Wallet',
-            'Posted Jobs',
-            'Inbox',
-          ][_tab],
-          actions: [
-            if (_tab == 0)
-              IconButton(
-                tooltip: 'Search services',
-                onPressed: () {
-                  _scrollToTop();
-                  _searchFocus.requestFocus();
-                },
-                icon: const Icon(Icons.search),
-              ),
-            IconButton(
-              tooltip: 'Notifications',
-              onPressed: () => _openSection(EcosystemSection.notifications),
-              icon: const Icon(Icons.notifications_outlined),
-            ),
-            IconButton(
-              tooltip: 'Account',
-              onPressed: _openAccount,
-              icon: const Icon(Icons.account_circle, color: dgeGold),
-            ),
-          ],
+          title: ['Ecosystem', 'My Jobs', 'Wallet', 'Posted Jobs', ''][_tab],
+          backgroundColor: inbox ? inboxCanvas : null,
+          actions: actions,
         ),
         bottomNavigationBar: _EcosystemNavigation(
           selected: _tab,
@@ -198,32 +231,7 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
           ),
           2 => const WorkspaceWallet(),
           3 => const JobBoard(),
-          _ => WorkspaceInbox(
-            actions: [
-              ListTile(
-                leading: const Icon(Icons.receipt_long_outlined),
-                title: const Text('Negotiations'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.of(context).push<void>(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const NegotiationsPage(),
-                  ),
-                ),
-              ),
-              ListTile(
-                leading: const Icon(Icons.notifications_outlined),
-                title: const Text('Notifications'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => _openSection(EcosystemSection.notifications),
-              ),
-              ListTile(
-                leading: const Icon(Icons.person_outline),
-                title: const Text('Account'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _openAccount,
-              ),
-            ],
-          ),
+          _ => const WorkspaceInbox(),
         },
       ),
     );
@@ -301,11 +309,7 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
                     style: FilledButton.styleFrom(
                       foregroundColor: Colors.white,
                     ),
-                    onPressed: () => Navigator.of(context).push<void>(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const RidesPage(),
-                      ),
-                    ),
+                    onPressed: _openRides,
                     icon: const Icon(Icons.local_taxi_outlined, size: 16),
                     label: const Text('Book ride'),
                   ),
@@ -1171,6 +1175,7 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
           service: service,
           onNotifications: () => _openSection(EcosystemSection.notifications),
           onAccount: _openAccount,
+          onBookRide: _openRides,
         ),
       ),
     );
@@ -1185,6 +1190,8 @@ class _EcosystemNavigation extends StatelessWidget {
     required this.selected,
     required this.onSelected,
   });
+
+  static const _barHeight = 62.0;
 
   final int selected;
   final ValueChanged<int> onSelected;
@@ -1221,7 +1228,7 @@ class _EcosystemNavigation extends StatelessWidget {
                 ),
               ),
               child: NavigationBar(
-                height: 62,
+                height: _barHeight,
                 elevation: 0,
                 backgroundColor: Colors.transparent,
                 surfaceTintColor: Colors.transparent,
@@ -1269,19 +1276,23 @@ class _EcosystemNavigation extends StatelessWidget {
                     height: 52,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: dgeGold,
-                      border: Border.all(color: surface, width: 3),
+                      color: selected == 2 ? dgeGold : surface,
+                      border: Border.all(
+                        color: selected == 2 ? surface : dgeGold,
+                        width: selected == 2 ? 3 : 1.5,
+                      ),
                       boxShadow: [
-                        BoxShadow(
-                          color: dgeGold.withValues(alpha: .35),
-                          offset: const Offset(0, 4),
-                          blurRadius: 12,
-                        ),
+                        if (selected == 2)
+                          BoxShadow(
+                            color: dgeGold.withValues(alpha: .35),
+                            offset: const Offset(0, 4),
+                            blurRadius: 12,
+                          ),
                       ],
                     ),
-                    child: const Icon(
+                    child: Icon(
                       Icons.account_balance_wallet_outlined,
-                      color: Colors.white,
+                      color: selected == 2 ? Colors.white : dgeGold,
                       size: 23,
                     ),
                   ),
@@ -1348,11 +1359,13 @@ class _ServicePage extends ConsumerStatefulWidget {
     required this.service,
     required this.onNotifications,
     required this.onAccount,
+    required this.onBookRide,
   });
 
   final CatalogService service;
   final VoidCallback onNotifications;
   final VoidCallback onAccount;
+  final VoidCallback onBookRide;
 
   @override
   ConsumerState<_ServicePage> createState() => _ServicePageState();
@@ -1428,9 +1441,7 @@ class _ServicePageState extends ConsumerState<_ServicePage> {
           IconButton(
             tooltip: 'Book ride',
             icon: const Icon(Icons.local_taxi_outlined),
-            onPressed: () => Navigator.of(context).push<void>(
-              MaterialPageRoute<void>(builder: (_) => const RidesPage()),
-            ),
+            onPressed: widget.onBookRide,
           ),
           IconButton(
             tooltip: 'Notifications',
@@ -1813,7 +1824,17 @@ class _SectionPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
+    backgroundColor: section != EcosystemSection.escrow
+        ? null
+        : Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xFF121212)
+        : const Color(0xFFF8F7F4),
     appBar: DgeAppBar(
+      backgroundColor:
+          section == EcosystemSection.escrow &&
+              Theme.of(context).brightness == Brightness.light
+          ? Colors.white
+          : null,
       title: switch (section) {
         EcosystemSection.notifications => 'Notifications',
         EcosystemSection.escrow => 'Escrow Contracts',
@@ -1873,50 +1894,6 @@ class _SectionBody extends ConsumerWidget {
           error: (error, _) =>
               Center(child: _Retry(error, () => ref.invalidate(provider))),
         );
-  }
-}
-
-class _AccountPage extends ConsumerWidget {
-  const _AccountPage();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final state = ref.watch(authControllerProvider);
-    return Scaffold(
-      appBar: const DgeAppBar(title: 'Account'),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          ListTile(
-            leading: const Icon(Icons.manage_accounts_outlined),
-            title: const Text('Profile & Settings'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.of(context).push<void>(
-              MaterialPageRoute<void>(builder: (_) => const WorkspaceProfile()),
-            ),
-          ),
-          FilledButton(
-            style: goldLoadingStyle(loading: state.isSubmitting),
-            onPressed: state.isSubmitting
-                ? null
-                : () async {
-                    final navigator = Navigator.of(context);
-                    await ref.read(authControllerProvider.notifier).logout();
-                    if (context.mounted &&
-                        ref.read(authControllerProvider).session == null) {
-                      navigator.popUntil((route) => route.isFirst);
-                    }
-                  },
-            child: ButtonLoadingLabel(
-              loading: state.isSubmitting,
-              label: 'Sign out',
-            ),
-          ),
-          if (state.message case final message?)
-            Semantics(liveRegion: true, child: Text(message)),
-        ],
-      ),
-    );
   }
 }
 

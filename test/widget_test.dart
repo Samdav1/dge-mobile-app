@@ -8,6 +8,7 @@ import 'package:dge_app/features/auth/domain/entities/auth_session.dart';
 import 'package:dge_app/features/auth/domain/repositories/auth_repository.dart';
 import 'package:dge_app/features/auth/presentation/auth_controller.dart';
 import 'package:dge_app/features/ecosystem/domain/ecosystem_repository.dart';
+import 'package:dge_app/features/ecosystem/presentation/account_page.dart';
 import 'package:dge_app/features/ecosystem/presentation/ecosystem_providers.dart';
 import 'package:dge_app/features/ecosystem/presentation/post_job_drawer.dart';
 import 'package:dge_app/features/workspace/data/workspace_api.dart';
@@ -48,6 +49,14 @@ void main() {
             Response<Object?>(
               requestOptions: options,
               data: switch (options.path) {
+                'users/me' => {
+                  'username': 'samdav',
+                  'email': 'sam@example.com',
+                  'status': 'active',
+                  'country': 'Nigeria',
+                  'state': 'Lagos',
+                  'city': 'Ikeja',
+                },
                 'wallets/get_user_wallet' => [
                   {
                     'wallet_type': 'deposit',
@@ -55,6 +64,7 @@ void main() {
                     'balance_cents': 50000,
                   },
                 ],
+                'price_negotiation/' ||
                 'payments/deposit/history' ||
                 'transactions/transactions/user/' => <Object?>[],
                 _ => {'country': 'Nigeria', 'state': 'Lagos', 'city': 'Ikeja'},
@@ -164,6 +174,17 @@ void main() {
         nearMe: false,
       )),
     ).thenAnswer((_) async => [job]);
+    const JobQuery lagosJobs = (
+      search: '',
+      country: 'Nigeria',
+      state: '',
+      city: 'Lagos',
+      categoryId: null,
+      mine: false,
+      nearMe: false,
+    );
+    when(() => catalog.jobs('access', lagosJobs))
+        .thenAnswer((_) async => <PostedJob>[]);
     final JobSubmission delivered = (
       id: '6b5bff21-5f81-433e-a4ec-9b6bc9932dcf',
       text: 'Work delivered',
@@ -180,6 +201,7 @@ void main() {
       currency: 'NGN',
       paymentMethod: 'platform',
       payerId: 'client',
+      payerName: 'Client',
       payeeId: 'provider',
       provider: 'Sam',
       providerEmail: null,
@@ -261,8 +283,14 @@ void main() {
     expect(navigation.selectedIndex, 0);
     final walletTab = find.byKey(const ValueKey('raised-wallet-tab'));
     expect(tester.getSize(walletTab), const Size(52, 52));
+    final walletIcon = find.descendant(
+      of: walletTab,
+      matching: find.byIcon(Icons.account_balance_wallet_outlined),
+    );
+    expect(tester.widget<Icon>(walletIcon).color, dgeGold);
     await tester.tap(walletTab);
     await tester.pumpAndSettle();
+    expect(tester.widget<Icon>(walletIcon).color, Colors.white);
     expect(
       tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
       2,
@@ -359,6 +387,34 @@ void main() {
     await tester.tap(find.widgetWithText(NavigationDestination, 'Posted'));
     await tester.pumpAndSettle();
     expect(find.text('Job Board'), findsOneWidget);
+    expect(find.text('Office cleaning job').hitTestable(), findsOneWidget);
+    expect(find.byIcon(Icons.image_outlined), findsNothing);
+    expect(find.text('Open'), findsOneWidget);
+    expect(find.text('City / Area'), findsNothing);
+    final filters = find.text('Filters');
+    for (final label in ['Jobs Near Me', 'All locations']) {
+      expect(
+        tester.getCenter(find.text(label)).dy,
+        tester.getCenter(filters).dy,
+      );
+    }
+    await tester.tap(filters);
+    await tester.pumpAndSettle();
+    expect(find.text('Job Filters'), findsOneWidget);
+    expect(find.text('City / Area'), findsOneWidget);
+    await tester.tap(find.text('Lagos'));
+    await tester.pumpAndSettle();
+    expect(find.text('Job Filters'), findsOneWidget);
+    await tester.tap(find.text('Apply filters'));
+    await tester.pumpAndSettle();
+    expect(find.text('Nigeria › Lagos'), findsOneWidget);
+    verify(() => catalog.jobs('access', lagosJobs)).called(1);
+    await tester.tap(filters);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reset'));
+    await tester.pumpAndSettle();
+    expect(find.text('All locations'), findsOneWidget);
+    expect(find.text('Office cleaning job'), findsOneWidget);
     await tester.tap(find.text('Post Job'));
     tester.view.physicalSize = const Size(320, 540);
     await tester.pumpAndSettle();
@@ -423,8 +479,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.drag(find.byType(RefreshIndicator), const Offset(0, -500));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Office cleaning job'));
-    await tester.tap(find.text('Office cleaning job'));
+    final viewJob = find.text('View Job');
+    await tester.ensureVisible(viewJob);
+    await tester.tap(viewJob);
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Apply for This Job'));
     await tester.tap(find.text('Apply for This Job'));
@@ -511,12 +568,31 @@ void main() {
     final refund = find.text('Request Refund').hitTestable();
     final dispute = find.text('Dispute Contract').hitTestable();
     expect(tester.getCenter(refund).dy, tester.getCenter(dispute).dy);
+    for (final (label, fill) in [
+      ('Request Refund', const Color(0xFFF3F1EC)),
+      ('Dispute Contract', const Color(0xFFFEF2F2)),
+    ]) {
+      final button = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, label).hitTestable(),
+      );
+      expect(button.style?.backgroundColor?.resolve({}), fill);
+      expect(button.style?.side, isNull);
+    }
     final original = find.text('View Original Service');
+    final originalLink = tester.widget<TextButton>(
+      find.widgetWithText(TextButton, 'View Original Service'),
+    );
+    expect(originalLink.style?.foregroundColor?.resolve({}), dgeGold);
     await tester.ensureVisible(original);
     await tester.tap(original);
     await tester.pumpAndSettle();
     expect(find.text('Original Service').hitTestable(), findsOneWidget);
-    await tester.tap(find.byTooltip('Close').hitTestable());
+    expect(find.text('Service Listing'), findsOneWidget);
+    expect(find.text('Platform Escrow'), findsOneWidget);
+    final done = find.text('Done');
+    await tester.ensureVisible(done);
+    await tester.pumpAndSettle();
+    await tester.tap(done.hitTestable());
     await tester.pumpAndSettle();
     final deliverable = find.widgetWithText(ListTile, 'Work delivered');
     await tester.ensureVisible(deliverable);
@@ -539,7 +615,27 @@ void main() {
     await tester.tap(approve);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
-    await tester.tap(find.text('Confirm'));
+    expect(find.text('AMOUNT TO RELEASE'), findsOneWidget);
+    expect(
+      find.textContaining('No extra funds leave your wallet'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('after fees, if any'), findsNothing);
+    expect(
+      tester.widget<Text>(find.text('Escrow Wallet')).style?.fontWeight,
+      FontWeight.w600,
+    );
+    final release = find.text('Release NGN 120.00');
+    await tester.scrollUntilVisible(
+      release,
+      100,
+      scrollable: find.ancestor(
+        of: find.text('AMOUNT TO RELEASE'),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(release.hitTestable());
     tester.view.physicalSize = const Size(390, 844);
     await tester.pumpAndSettle();
     verify(
@@ -550,7 +646,35 @@ void main() {
     await tester.tap(find.byTooltip('Account'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Sign out'));
+    final account = find.byType(AccountPage);
+    expect(account, findsOneWidget);
+    final accountScaffold = tester.widget<Scaffold>(
+      find.descendant(of: account, matching: find.byType(Scaffold)),
+    );
+    expect(accountScaffold.backgroundColor, const Color(0xFFF8F7F4));
+    expect(find.text('samdav'), findsOneWidget);
+    expect(find.text('sam@example.com'), findsOneWidget);
+    expect(find.text('1 Active'), findsOneWidget);
+    await tester.tap(find.text('Escrow'));
+    await tester.pumpAndSettle();
+    expect(find.text('TOTAL HELD IN ESCROW'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Negotiations'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('raised-wallet-tab')), findsOneWidget);
+    expect(find.text('No Outgoing Negotiations'), findsOneWidget);
+    await tester.tap(find.text('Browse Open Jobs'));
+    await tester.pumpAndSettle();
+    expect(find.text('Job Board'), findsOneWidget);
+    await tester.tap(find.byTooltip('Account'));
+    await tester.pumpAndSettle();
+
+    final signOut = find.widgetWithText(FilledButton, 'Sign out');
+    final signOutStyle = tester.widget<FilledButton>(signOut).style;
+    expect(signOutStyle?.backgroundColor?.resolve({}), const Color(0xFFFEF2F2));
+    await tester.ensureVisible(signOut);
+    await tester.tap(signOut);
     await tester.pumpAndSettle();
     verify(repository.logout).called(1);
     expect(find.text('Login Account'), findsOneWidget);

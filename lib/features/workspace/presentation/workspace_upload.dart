@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart' show DioMediaType;
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -8,11 +9,19 @@ import 'workspace_ui.dart';
 
 enum WorkspaceUploadKind { identity, portfolio, vehicle, license, avatar }
 
+enum PortfolioMediaKind { photo, video }
+
 class WorkspaceUpload extends ConsumerStatefulWidget {
-  const WorkspaceUpload({required this.kind, this.recordId, super.key});
+  const WorkspaceUpload({
+    required this.kind,
+    this.recordId,
+    this.portfolioMediaKind,
+    super.key,
+  });
 
   final WorkspaceUploadKind kind;
   final String? recordId;
+  final PortfolioMediaKind? portfolioMediaKind;
 
   @override
   ConsumerState<WorkspaceUpload> createState() => _WorkspaceUploadState();
@@ -58,18 +67,20 @@ class _WorkspaceUploadState extends ConsumerState<WorkspaceUpload> {
     try {
       final file = await openFile(
         acceptedTypeGroups: [
-          const XTypeGroup(
-            label: 'Images',
-            extensions: ['jpg', 'jpeg', 'png'],
-            uniformTypeIdentifiers: ['public.jpeg', 'public.png'],
-          ),
+          if (widget.portfolioMediaKind != PortfolioMediaKind.video)
+            const XTypeGroup(
+              label: 'Images',
+              extensions: ['jpg', 'jpeg', 'png'],
+              uniformTypeIdentifiers: ['public.jpeg', 'public.png'],
+            ),
           if (_identity)
             const XTypeGroup(
               label: 'PDF',
               extensions: ['pdf'],
               uniformTypeIdentifiers: ['com.adobe.pdf'],
             ),
-          if (portfolio)
+          if (portfolio &&
+              widget.portfolioMediaKind != PortfolioMediaKind.photo)
             const XTypeGroup(
               label: 'Video',
               extensions: ['mp4', 'mov'],
@@ -118,6 +129,14 @@ class _WorkspaceUploadState extends ConsumerState<WorkspaceUpload> {
         throw WorkspaceFailure('Choose a file smaller than $limit MB.');
       }
       if (!mounted) return;
+      final contentType = switch (file.name.split('.').last.toLowerCase()) {
+        'jpg' || 'jpeg' => 'image/jpeg',
+        'png' => 'image/png',
+        'pdf' => 'application/pdf',
+        'mp4' => 'video/mp4',
+        'mov' => 'video/quicktime',
+        _ => null,
+      };
       final portfolioId = widget.recordId;
       if (widget.kind == WorkspaceUploadKind.portfolio && portfolioId == null) {
         throw const WorkspaceFailure(
@@ -148,6 +167,9 @@ class _WorkspaceUploadState extends ConsumerState<WorkspaceUpload> {
             filename: file.name,
             length: length,
             openRead: file.openRead,
+            contentType: contentType == null
+                ? null
+                : DioMediaType.parse(contentType),
             fields: _identity
                 ? {'id_type': type!, 'id_value': number}
                 : const {},

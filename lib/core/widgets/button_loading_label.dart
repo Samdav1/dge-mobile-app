@@ -11,6 +11,8 @@ class ButtonLoadingLabel extends StatelessWidget {
     required this.loading,
     this.filled = true,
     this.icon,
+    this.spinnerColor,
+    this.maxLines,
     super.key,
   });
 
@@ -18,37 +20,48 @@ class ButtonLoadingLabel extends StatelessWidget {
   final bool loading;
   final bool filled;
   final IconData? icon;
+  final Color? spinnerColor;
+  final int? maxLines;
 
   @override
-  Widget build(BuildContext context) => IndexedStack(
-    index: loading ? 1 : 0,
-    alignment: Alignment.center,
-    children: [
-      if (icon case final symbol?)
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(symbol, size: 18),
-            const SizedBox(width: 8),
-            Flexible(child: Text(label)),
-          ],
-        )
-      else
-        Text(label),
-      if (loading)
-        TickerMode(
-          enabled: ModalRoute.isCurrentOf(context) != false,
-          child: SizedBox.square(
-            dimension: 18,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: filled
-                  ? Colors.white
-                  : Theme.of(context).colorScheme.primary,
-              semanticsLabel: 'Loading $label',
+  Widget build(BuildContext context) {
+    final text = Text(
+      label,
+      maxLines: maxLines,
+      overflow: maxLines == null ? null : TextOverflow.ellipsis,
+    );
+    return IndexedStack(
+      index: loading ? 1 : 0,
+      alignment: Alignment.center,
+      children: [
+        if (icon case final symbol?)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(symbol, size: 18),
+              const SizedBox(width: 8),
+              Flexible(child: text),
+            ],
+          )
+        else
+          text,
+        if (loading)
+          TickerMode(
+            enabled: ModalRoute.isCurrentOf(context) != false,
+            child: SizedBox.square(
+              dimension: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color:
+                    spinnerColor ??
+                    (filled
+                        ? Colors.white
+                        : Theme.of(context).colorScheme.primary),
+                semanticsLabel: 'Loading $label',
+              ),
             ),
           ),
-        ),
-    ],
-  );
+      ],
+    );
+  }
 }

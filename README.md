@@ -244,19 +244,33 @@ public job board.
 - **Profile & Settings** supports profile edits, basic portfolio and driver
   details, KYC document submission, and uploads for portfolio media, vehicle
   photos and driver licenses.
-- **DGE Rides** requests a ride with pickup and destination coordinates and
-  shows backend trip status and role-based actions for an assigned ride.
-  Booking opens with a map when configured, then moves through nearby-driver
-  discovery and ride review. Configure
-  `DGE_MAP_TILE_URL` with an HTTPS raster tile template and
-  `DGE_MAP_ATTRIBUTION` to enable map pin selection. Coordinate entry is
-  available without a map provider. Active trip status refreshes periodically.
-  Trip History lists rider and driver trips and lets riders review completed
-  rides.
-  The active ride map shows pickup, destination, and the assigned driver's
-  latest current-location record when the API provides one. Driver markers
-  older than five minutes are hidden. Drivers can open Google Maps directions
-  to pickup or drop-off after confirming the coordinate handoff. In-app directions are also available when a routing proxy is configured.
+- **DGE Rides** opens outside the main tabs. Riders can use GPS for pickup,
+  select a Google place, or drop a pin. Drivers see assigned requests, and
+  mapped trips show the driver's last reported position and a road route when
+  routing is configured. Drivers can also open Google Maps to navigate to the
+  next stop. Trip History lists rider and driver trips and supports rider
+  reviews of completed rides.
+
+### Google Maps for DGE Rides
+
+Use restricted Google Maps Platform keys for each mobile app and environment.
+
+- Pass the mobile Maps SDK key in `DGE_GOOGLE_MAPS_KEY` via
+  `--dart-define-from-file`. Android uses it in the manifest. On iOS, also set
+  `DGE_GOOGLE_MAPS_KEY` in the local, ignored
+  `ios/Flutter/GoogleMaps.local.xcconfig` or the corresponding Xcode build setting.
+- Pass a separate restricted mobile web service key in `DGE_GOOGLE_RIDES_KEY`
+  for Places API (New), Geocoding API v4, and Routes API. On Android, pass the
+  signing certificate's SHA-1 in `DGE_GOOGLE_ANDROID_SHA1` and restrict the key
+  to the matching package and fingerprint. On iOS, restrict the key to the app's
+  bundle ID. Verify that web service requests with mismatched identifiers are
+  rejected before using the key. Use an authenticated server proxy if an API
+  does not enforce mobile application restrictions.
+- A build without the Google SDK key can use `DGE_MAP_TILE_URL` and
+  `DGE_MAP_ATTRIBUTION` for pin selection. Set `DGE_MAP_DARK_TILE_URL` if the
+  same provider offers a dark template. GPS pickup works independently of
+  address lookup. Google autocomplete requires the configured mobile SDK
+  and web service keys.
 
 The Rides screen also connects to the frontend's authenticated
 `/chat/ws` endpoint and joins `driving_global`. It converts the configured

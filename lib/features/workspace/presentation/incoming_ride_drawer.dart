@@ -1,12 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../core/widgets/button_loading_label.dart';
+import '../../../core/widgets/dge_app_bar.dart';
+
 import '../data/incoming_ride.dart';
 import '../data/ride_tracking.dart';
 import '../data/workspace_api.dart';
 import 'ride_map.dart';
+import 'ride_ui.dart';
 import 'workspace_ui.dart';
 
 enum IncomingRideResult { accepted, declined, countered }
@@ -21,9 +25,7 @@ class IncomingRideDrawer extends ConsumerStatefulWidget {
 }
 
 class _IncomingRideDrawerState extends ConsumerState<IncomingRideDrawer> {
-  final _fare = TextEditingController();
   late final WorkspaceApi _session;
-  bool _showCounter = false;
   bool _busy = false;
   String? _error;
 
@@ -33,23 +35,12 @@ class _IncomingRideDrawerState extends ConsumerState<IncomingRideDrawer> {
     _session = ref.read(workspaceApiProvider);
   }
 
-  @override
-  void dispose() {
-    _fare.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit(IncomingRideResult result) async {
+  Future<void> _submit(IncomingRideResult result, {int? cents}) async {
     final id = field(widget.request, 'id');
     final api = _session;
     if (_busy ||
         id == null ||
         !identical(ref.read(workspaceApiProvider), api)) {
-      return;
-    }
-    final cents = workspaceCents(_fare.text);
-    if (result == IncomingRideResult.countered && cents == null) {
-      setState(() => _error = 'Enter a valid fare above zero.');
       return;
     }
     FocusScope.of(context).unfocus();
@@ -91,100 +82,151 @@ class _IncomingRideDrawerState extends ConsumerState<IncomingRideDrawer> {
     }
   }
 
+  Future<void> _counter(num? fare) async {
+    final cents = await showRideDrawer<int>(
+      context,
+      RideFareOffer(initial: fare, isCounter: true),
+    );
+    if (!mounted || cents == null) return;
+    await _submit(IncomingRideResult.countered, cents: cents);
+  }
+
   @override
   Widget build(BuildContext context) {
     final row = widget.request;
     final pickup = readCoordinates(row['pickup_lat'], row['pickup_lng']);
     final dropoff = readCoordinates(row['dropoff_lat'], row['dropoff_lng']);
-    final fare = row['negotiated_fare'] ?? row['estimated_fare'];
+    final estimate = row['estimated_fare'];
+    final proposal = row['negotiated_fare'];
+    final proposalCents = proposal is num && proposal > 0
+        ? workspaceCents(proposal.toStringAsFixed(2))
+        : null;
+    final requiresConfirmation = proposalCents != null && proposal != estimate;
+    final fare = proposal is num
+        ? proposal
+        : estimate is num
+        ? estimate
+        : null;
     final distance = row['distance_km'];
+    final name = field(row, 'rider_name');
+    final rating = row['rider_rating'];
+    final requestedAt = DateTime.tryParse(
+      row['requested_at']?.toString() ?? '',
+    );
+    final expiresAt = DateTime.tryParse(row['expires_at']?.toString() ?? '');
+    final deadline = expiresAt ?? requestedAt?.add(const Duration(seconds: 30));
     return PopScope(
       canPop: !_busy,
-      child: WorkspaceDrawer(
+      child: RideDrawer(
         title: 'Incoming Ride Request',
-        children: [
-          if (RideMap.configured && pickup != null && dropoff != null)
-            RideMap(pickup: pickup, destination: dropoff),
-          const SizedBox(height: 8),
-          if (field(row, 'rider_name') case final rider?)
-            ListTile(
-              leading: const Icon(Icons.person_outline),
-              title: Text(rider),
-            ),
-          ListTile(
-            leading: const Icon(Icons.location_on_outlined),
-            title: const Text('Pickup'),
-            subtitle: Text(
-              field(row, 'pickup_address') ?? _coordinates(pickup),
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.flag_outlined),
-            title: const Text('Destination'),
-            subtitle: Text(
-              field(row, 'dropoff_address') ?? _coordinates(dropoff),
-            ),
-          ),
-          Card(
-            child: ListTile(
-              title: Text(
-                fare is num
-                    ? '₦${fare.toStringAsFixed(2)}'
-                    : 'Fare unavailable',
-              ),
-              subtitle: Text(
-                row['negotiated_fare'] == null
-                    ? 'Estimated fare'
-                    : 'Proposed fare',
-              ),
-              trailing: distance is num
-                  ? Text('${distance.toStringAsFixed(1)} km')
-                  : null,
-            ),
-          ),
-          if (_showCounter)
-            TextField(
-              controller: _fare,
-              enabled: !_busy,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              decoration: const InputDecoration(
-                labelText: 'Counteroffer (NGN)',
-              ),
-            ),
-          if (_error case final error?)
-            Semantics(liveRegion: true, child: Text(error)),
-          const SizedBox(height: 12),
-          FilledButton(
-            style: goldLoadingStyle(loading: _busy),
-            onPressed: _busy
-                ? null
-                : () => _submit(
-                    _showCounter
-                        ? IncomingRideResult.countered
-                        : IncomingRideResult.accepted,
-                  ),
-            child: ButtonLoadingLabel(
+        subtitle: name == null
+            ? 'A passenger is waiting for your response.'
+            : rating is num
+            ? '$name · ★ ${rating.toStringAsFixed(1)}'
+            : name,
+        busy: _busy,
+        footer: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            RidePrimaryButton(
+              // Direct acceptance preserves the system fare. Use the price
+              // agreement endpoint when a different amount is proposed.
+              onPressed: requiresConfirmation
+                  ? () => _submit(
+                      IncomingRideResult.countered,
+                      cents: proposalCents,
+                    )
+                  : () => _submit(IncomingRideResult.accepted),
               loading: _busy,
-              label: _showCounter ? 'Send Counteroffer' : 'Accept Ride',
+              icon: Icons.check,
+              label: requiresConfirmation
+                  ? 'Confirm Proposed Fare'
+                  : 'Accept Ride',
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _busy ? null : () => _counter(fare),
+                    child: const Text(
+                      'Counter Offer',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: Theme.of(context).colorScheme.error,
+                    ),
+                    onPressed: _busy
+                        ? null
+                        : () => _submit(IncomingRideResult.declined),
+                    child: const Text('Decline', textAlign: TextAlign.center),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        children: [
+          if (RideMap.configured && pickup != null && dropoff != null) ...[
+            RideMap(pickup: pickup, destination: dropoff, height: 152),
+            const SizedBox(height: 12),
+          ],
+          RideRouteSummary(
+            pickup: field(row, 'pickup_address') ?? _coordinates(pickup),
+            destination: field(row, 'dropoff_address') ?? _coordinates(dropoff),
+          ),
+          const SizedBox(height: 10),
+          RidePanel(
+            highlighted: true,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        row['negotiated_fare'] == null
+                            ? 'Estimated fare'
+                            : 'Proposed fare',
+                      ),
+                      if (fare != null)
+                        Text(
+                          rideMoney(fare),
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                    ],
+                  ),
+                ),
+                if (distance is num)
+                  rideBadge(
+                    context,
+                    Icons.route_outlined,
+                    rideDistance(distance),
+                  ),
+              ],
             ),
           ),
-          OutlinedButton(
-            onPressed: _busy
-                ? null
-                : () => setState(() {
-                    _showCounter = !_showCounter;
-                    _error = null;
-                  }),
-            child: Text(_showCounter ? 'Back to Request' : 'Make Counteroffer'),
-          ),
-          TextButton(
-            onPressed: _busy
-                ? null
-                : () => _submit(IncomingRideResult.declined),
-            child: const Text('Decline Ride'),
-          ),
+          if (deadline != null) ...[
+            const SizedBox(height: 10),
+            _RideRequestCountdown(deadline: deadline),
+          ],
+          if (requiresConfirmation) ...[
+            const SizedBox(height: 8),
+            const Text(
+              'The passenger must confirm the proposed fare '
+              'before you head to pickup.',
+            ),
+          ],
+          if (_error case final error?)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Semantics(liveRegion: true, child: Text(error)),
+            ),
         ],
       ),
     );
@@ -194,5 +236,59 @@ class _IncomingRideDrawerState extends ConsumerState<IncomingRideDrawer> {
     if (point == null) return 'Location unavailable';
     return '${point.latitude.toStringAsFixed(5)}, '
         '${point.longitude.toStringAsFixed(5)}';
+  }
+}
+
+class _RideRequestCountdown extends StatefulWidget {
+  const _RideRequestCountdown({required this.deadline});
+
+  final DateTime deadline;
+
+  @override
+  State<_RideRequestCountdown> createState() => _RideRequestCountdownState();
+}
+
+class _RideRequestCountdownState extends State<_RideRequestCountdown> {
+  late final Timer _timer;
+  int get _seconds =>
+      (widget.deadline.difference(DateTime.now()).inMilliseconds / 1000)
+          .ceil()
+          .clamp(0, 30);
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_seconds == 0) timer.cancel();
+      setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final seconds = _seconds;
+    return Column(
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text('Time remaining'),
+            Text(seconds > 0 ? '${seconds}s' : 'Checking request…'),
+          ],
+        ),
+        const SizedBox(height: 5),
+        LinearProgressIndicator(
+          value: seconds / 30,
+          minHeight: 3,
+          color: dgeGold,
+        ),
+      ],
+    );
   }
 }
