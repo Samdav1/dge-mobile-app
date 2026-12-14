@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/widgets/dge_input.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../../../core/widgets/dge_app_bar.dart';
 import 'workspace_ui.dart';
@@ -328,14 +329,11 @@ class _RideFareOfferState extends State<RideFareOffer> {
           ),
           const SizedBox(height: 12),
         ],
-        TextField(
+        DgeInput(
+          label: 'Your offer (NGN)',
           controller: _amount,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: InputDecoration(
-            labelText: 'Your offer (NGN)',
-            prefixText: '₦ ',
-            errorText: _error,
-          ),
+          currency: true,
+          errorText: _error,
           onChanged: (_) => setState(() => _error = null),
           onSubmitted: (_) => _save(),
         ),

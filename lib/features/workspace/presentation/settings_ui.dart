@@ -14,30 +14,6 @@ Color settingsSurface(BuildContext context) =>
 Color settingsBorder(BuildContext context) =>
     settingsDark(context) ? const Color(0xFF373737) : const Color(0xFFE7EAF0);
 
-InputDecoration settingsField(
-  BuildContext context,
-  String hint, {
-  Widget? icon,
-}) {
-  final border = OutlineInputBorder(
-    borderRadius: BorderRadius.circular(12),
-    borderSide: BorderSide(color: settingsBorder(context)),
-  );
-  return InputDecoration(
-    hintText: hint,
-    suffixIcon: icon,
-    isDense: true,
-    filled: true,
-    fillColor: settingsCanvas(context),
-    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
-    border: border,
-    enabledBorder: border,
-    focusedBorder: border.copyWith(
-      borderSide: const BorderSide(color: dgeGold),
-    ),
-  );
-}
-
 class SettingsCard extends StatelessWidget {
   const SettingsCard({required this.child, super.key});
 

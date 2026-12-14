@@ -18,6 +18,7 @@ import '../data/driver_location.dart';
 import '../data/incoming_ride.dart';
 import 'incoming_ride_drawer.dart';
 import 'inbox_page.dart';
+import 'voice_call_drawer.dart';
 import 'workspace_ui.dart';
 import 'ride_booking.dart';
 import 'ride_history.dart';
@@ -811,7 +812,11 @@ class _RideStageDrawerState extends ConsumerState<_RideStageDrawer> {
 
   bool _openingChat = false;
 
-  Future<void> _message(String recipient, String name) async {
+  Future<void> _contact(
+    String recipient,
+    String name, {
+    bool voice = false,
+  }) async {
     if (_openingChat || _busy) return;
     final api = ref.read(workspaceApiProvider);
     setState(() {
@@ -827,6 +832,16 @@ class _RideStageDrawerState extends ConsumerState<_RideStageDrawer> {
       final chatId = field(row, 'id');
       if (chatId == null) {
         throw const WorkspaceFailure('Could not open the conversation.');
+      }
+      if (voice) {
+        final calls = ref.read(voiceCallProvider);
+        if (calls == null) {
+          throw const WorkspaceFailure(
+            'Voice calls require the mobile app and an active connection.',
+          );
+        }
+        calls.start(chatId, name);
+        return;
       }
       await WorkspaceConversation.open(
         context,
@@ -1013,23 +1028,40 @@ class _RideStageDrawerState extends ConsumerState<_RideStageDrawer> {
                 subtitle: Text(isDriver ? 'Passenger' : 'Assigned driver'),
                 trailing: recipient == null
                     ? null
-                    : IconButton(
-                        tooltip: 'Message $name',
-                        onPressed: _openingChat || _busy
-                            ? null
-                            : () => _message(recipient, name),
-                        icon: _openingChat
-                            ? const SizedBox.square(
-                                dimension: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: dgeGold,
-                                ),
-                              )
-                            : const Icon(
-                                Icons.chat_bubble_outline,
-                                color: dgeGold,
-                              ),
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: isDriver
+                                ? 'Call Passenger'
+                                : 'Call Driver',
+                            onPressed: _openingChat || _busy
+                                ? null
+                                : () => _contact(recipient, name, voice: true),
+                            icon: const Icon(
+                              Icons.call_outlined,
+                              color: dgeGold,
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Message $name',
+                            onPressed: _openingChat || _busy
+                                ? null
+                                : () => _contact(recipient, name),
+                            icon: _openingChat
+                                ? const SizedBox.square(
+                                    dimension: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: dgeGold,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.chat_bubble_outline,
+                                    color: dgeGold,
+                                  ),
+                          ),
+                        ],
                       ),
               ),
             ),

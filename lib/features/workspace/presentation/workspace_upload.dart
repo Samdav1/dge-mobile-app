@@ -3,6 +3,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/widgets/dge_input.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../data/workspace_api.dart';
 import 'workspace_ui.dart';
@@ -195,7 +196,7 @@ class _WorkspaceUploadState extends ConsumerState<WorkspaceUpload> {
         if (_identity) ...[
           DropdownButtonFormField<String>(
             initialValue: _type,
-            decoration: const InputDecoration(labelText: 'Document type'),
+            decoration: dgeSelectDecoration(context, label: 'Document type'),
             items: [
               for (final entry in _documentTypes.entries)
                 DropdownMenuItem(value: entry.key, child: Text(entry.value)),
@@ -204,12 +205,12 @@ class _WorkspaceUploadState extends ConsumerState<WorkspaceUpload> {
                 ? null
                 : (value) => setState(() => _type = value),
           ),
-          TextField(
+          DgeInput(
+            label: 'Document number',
             controller: _number,
             enabled: !_sending,
             autocorrect: false,
             enableSuggestions: false,
-            decoration: const InputDecoration(labelText: 'Document number'),
           ),
         ],
         const SizedBox(height: 12),

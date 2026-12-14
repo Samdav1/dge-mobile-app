@@ -8,6 +8,7 @@ Stream<T> watchWorkspaceSocket<T>(
   required T? Function(Object?) decode,
   String? room,
   T? onConnected,
+  void Function(void Function(Map<String, Object?>)? send)? onSenderChanged,
 }) {
   late final StreamController<T> result;
   WebSocketChannel? socket;
@@ -28,6 +29,7 @@ Stream<T> watchWorkspaceSocket<T>(
   void disconnect(WebSocketChannel channel) {
     if (!identical(socket, channel)) return;
     socket = null;
+    onSenderChanged?.call(null);
     handshakeTimeout?.cancel();
     unawaited(subscription?.cancel());
     subscription = null;
@@ -68,6 +70,7 @@ Stream<T> watchWorkspaceSocket<T>(
           jsonEncode({'action': 'join', 'conversation_id': room}),
         );
       }
+      onSenderChanged?.call((data) => channel.sink.add(jsonEncode(data)));
       if (onConnected != null) result.add(onConnected);
     } on Exception {
       reconnect();

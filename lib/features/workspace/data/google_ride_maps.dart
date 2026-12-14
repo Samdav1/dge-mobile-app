@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -15,23 +16,47 @@ typedef RidePrediction = ({String id, String label});
 
 const _mapKey = String.fromEnvironment('DGE_GOOGLE_MAPS_KEY');
 const _webKey = String.fromEnvironment('DGE_GOOGLE_RIDES_KEY');
+const _mobileChannel = MethodChannel('dge.app/mobile');
 final String _androidSha = const String.fromEnvironment(
   'DGE_GOOGLE_ANDROID_SHA1',
 ).replaceAll(':', '').toUpperCase();
+final _sha1Format = RegExp(r'^[0-9A-F]{40}$');
+bool _iosMapsReady = false;
+
+Future<void> initializeGoogleRideMaps() async {
+  if (kIsWeb ||
+      defaultTargetPlatform != TargetPlatform.iOS ||
+      _mapKey.isEmpty) {
+    return;
+  }
+  try {
+    _iosMapsReady =
+        await _mobileChannel.invokeMethod<bool>(
+          'initializeGoogleMaps',
+          _mapKey,
+        ) ??
+        false;
+  } on PlatformException {
+    _iosMapsReady = false;
+  } on MissingPluginException {
+    _iosMapsReady = false;
+  }
+}
 
 bool get googleRideMapEnabled =>
     !kIsWeb &&
     _mapKey.isNotEmpty &&
     (defaultTargetPlatform == TargetPlatform.android ||
+        (defaultTargetPlatform == TargetPlatform.iOS && _iosMapsReady));
+
+bool get googleRideServicesConfigured =>
+    !kIsWeb &&
+    _webKey.isNotEmpty &&
+    (defaultTargetPlatform == TargetPlatform.android ||
         defaultTargetPlatform == TargetPlatform.iOS);
 
 final ridePlacesProvider = Provider<GoogleRideMaps?>((ref) {
-  if (!googleRideMapEnabled ||
-      _webKey.isEmpty ||
-      (defaultTargetPlatform == TargetPlatform.android &&
-          !RegExp(r'^[0-9A-F]{40}$').hasMatch(_androidSha))) {
-    return null;
-  }
+  if (!googleRideServicesConfigured) return null;
   final client = Dio(
     BaseOptions(
       connectTimeout: const Duration(seconds: 8),
@@ -55,6 +80,35 @@ class GoogleRideMaps {
   GoogleRideMaps(Dio client) : _client = client;
 
   final Dio _client;
+  Future<Map<String, String>>? _identityHeaders;
+
+  Future<Map<String, String>> _readIdentity() async {
+    final package = await PackageInfo.fromPlatform();
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      return {'X-Ios-Bundle-Identifier': package.packageName};
+    }
+    final installedSha = await _mobileChannel.invokeMethod<String>(
+      'signingCertificateSha1',
+    );
+    final sha = installedSha ?? _androidSha;
+    if (!_sha1Format.hasMatch(sha)) {
+      throw const WorkspaceFailure(
+        'Google Maps could not identify this build.',
+      );
+    }
+    return {'X-Android-Package': package.packageName, 'X-Android-Cert': sha};
+  }
+
+  Future<Map<String, String>> _identity() async {
+    try {
+      return await (_identityHeaders ??= _readIdentity());
+    } on Exception {
+      _identityHeaders = null;
+      throw const WorkspaceFailure(
+        'Google Maps could not identify this build.',
+      );
+    }
+  }
 
   Future<WorkspaceRow> _request(
     String url,
@@ -63,7 +117,7 @@ class GoogleRideMaps {
     Map<String, dynamic>? query,
   }) async {
     try {
-      final package = await PackageInfo.fromPlatform();
+      final identity = await _identity();
       final response = await _client.request<WorkspaceRow>(
         url,
         data: data,
@@ -73,11 +127,7 @@ class GoogleRideMaps {
           headers: {
             'X-Goog-Api-Key': _webKey,
             'X-Goog-FieldMask': fields,
-            if (defaultTargetPlatform == TargetPlatform.android) ...{
-              'X-Android-Package': package.packageName,
-              'X-Android-Cert': _androidSha,
-            } else
-              'X-Ios-Bundle-Identifier': package.packageName,
+            ...identity,
           },
         ),
       );

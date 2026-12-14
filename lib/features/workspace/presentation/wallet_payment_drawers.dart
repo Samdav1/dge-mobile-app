@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:printing/printing.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../core/widgets/dge_input.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../../../core/widgets/dge_app_bar.dart';
 import '../../../core/widgets/dge_bottom_sheet.dart';
@@ -224,11 +225,12 @@ class _FundAccountState extends ConsumerState<_FundAccount> {
     children: [
       Form(
         key: _form,
-        child: TextFormField(
+        child: DgeInput(
           controller: _amount,
           enabled: !_busy,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: _walletInput('Amount (NGN)', hint: '0.00', prefix: '₦ '),
+          label: 'Amount (NGN)',
+          hint: '0.00',
+          currency: true,
           validator: (value) {
             final cents = workspaceCents(value ?? '');
             return cents == null || cents < 10000
@@ -639,11 +641,12 @@ class _WithdrawalAmountState extends ConsumerState<_WithdrawalAmount> {
     icon: Icons.north_east_rounded,
     busy: _busy,
     children: [
-      TextField(
+      DgeInput(
         controller: _amount,
         enabled: !_busy,
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        decoration: _walletInput('Amount (NGN)', hint: '0.00', prefix: '₦ '),
+        label: 'Amount (NGN)',
+        hint: '0.00',
+        currency: true,
       ),
       if (_error case final error?) _WalletError(error),
       const SizedBox(height: 12),
@@ -752,16 +755,16 @@ class _AddBankAccountState extends ConsumerState<_AddBankAccount> {
           spacing: 10,
           children: [
             if (_bank != null && field(_bank, 'code') == null)
-              TextFormField(
+              DgeInput(
                 controller: _manualCode,
                 enabled: !_busy,
                 keyboardType: TextInputType.number,
                 inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                decoration: _walletInput('Bank code'),
+                label: 'Bank code',
                 validator: (text) =>
                     text == null || text.isEmpty ? 'Enter a bank code.' : null,
               ),
-            TextFormField(
+            DgeInput(
               controller: _number,
               enabled: !_busy,
               keyboardType: TextInputType.number,
@@ -769,10 +772,8 @@ class _AddBankAccountState extends ConsumerState<_AddBankAccount> {
                 FilteringTextInputFormatter.digitsOnly,
                 LengthLimitingTextInputFormatter(10),
               ],
-              decoration: _walletInput(
-                'Account number',
-                hint: '10-digit account number',
-              ),
+              label: 'Account number',
+              hint: '10-digit account number',
               validator: (value) => RegExp(r'^\d{10}$').hasMatch(value ?? '')
                   ? null
                   : 'Enter a 10-digit account number.',
@@ -819,9 +820,10 @@ class _BankPickerState extends ConsumerState<_BankPicker> {
   Widget build(BuildContext context) => WalletSheet(
     title: 'Select Bank',
     children: [
-      TextField(
-        decoration: _walletInput('Search banks')
-            .copyWith(prefixIcon: const Icon(Icons.search)),
+      DgeInput(
+        label: 'Search banks',
+        prefixIcon: const Icon(Icons.search),
+        textInputAction: TextInputAction.search,
         onChanged: (text) => setState(() => _query = text.trim().toLowerCase()),
       ),
       ref
@@ -951,16 +953,6 @@ class _WalletError extends StatelessWidget {
     ),
   );
 }
-
-InputDecoration _walletInput(String label, {String? hint, String? prefix}) =>
-    InputDecoration(
-      labelText: label,
-      hintText: hint,
-      prefixText: prefix,
-      filled: true,
-      fillColor: const Color(0xFFF8F7F4),
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-    );
 
 Widget walletDetail(String label, String value) => Padding(
   padding: const EdgeInsets.symmetric(vertical: 7),

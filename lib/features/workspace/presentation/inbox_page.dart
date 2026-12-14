@@ -9,12 +9,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../core/widgets/dge_input.dart';
 import '../../../core/widgets/dge_app_bar.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../data/inbox_events.dart';
 import '../data/ride_socket.dart';
 import '../data/workspace_api.dart';
 import '../data/workspace_socket.dart';
+import 'voice_call_drawer.dart';
 import 'workspace_ui.dart';
 
 final FutureProvider<List<WorkspaceRow>> _conversations =
@@ -287,16 +289,12 @@ class _WorkspaceInboxState extends ConsumerState<WorkspaceInbox> {
                         ),
                     ],
                   ),
-                  SearchBar(
-                    hintText: 'Search conversations',
-                    leading: const Icon(Icons.search, size: 20),
-                    backgroundColor: WidgetStatePropertyAll(
-                      _chatSurface(context),
-                    ),
-                    constraints: const BoxConstraints(minHeight: 44),
+                  DgeInput(
+                    label: 'Search conversations',
+                    prefixIcon: const Icon(Icons.search, size: 20),
+                    textInputAction: TextInputAction.search,
                     onChanged: (value) =>
                         setState(() => _search = value.trim().toLowerCase()),
-                    elevation: const WidgetStatePropertyAll(0),
                   ),
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
@@ -757,15 +755,18 @@ class _ConversationState extends ConsumerState<WorkspaceConversation> {
 
   void _openCall(String name) {
     FocusScope.of(context).unfocus();
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: true,
-      barrierColor: Colors.black.withValues(alpha: .6),
-      backgroundColor: _chatSurface(context),
-      builder: (_) => _VoiceCallDrawer(name: name),
-    );
+    final calls = ref.read(voiceCallProvider);
+    if (calls == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Voice calls require the mobile app and an active connection.',
+          ),
+        ),
+      );
+      return;
+    }
+    calls.start(widget.id, name);
   }
 
   @override
@@ -942,26 +943,13 @@ class _ConversationState extends ConsumerState<WorkspaceConversation> {
                   icon: const Icon(Icons.add, size: 20),
                 ),
                 Expanded(
-                  child: TextField(
+                  child: DgeInput(
+                    label: 'Message',
+                    hint: 'Type a message…',
                     controller: _message,
                     enabled: !_busy,
                     maxLength: 2000,
                     textInputAction: TextInputAction.send,
-                    decoration: InputDecoration(
-                      hintText: 'Type a message…',
-                      counterText: '',
-                      filled: true,
-                      fillColor: _chatInset(context),
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
-                      ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(24),
-                        borderSide: BorderSide.none,
-                      ),
-                    ),
                     onSubmitted: (_) => _send(),
                   ),
                 ),
@@ -1048,132 +1036,6 @@ class _ChatDate extends StatelessWidget {
         ),
       ),
     ),
-  );
-}
-
-class _VoiceCallDrawer extends StatelessWidget {
-  const _VoiceCallDrawer({required this.name});
-
-  final String name;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final goldInk = dark ? const Color(0xFFF3D786) : const Color(0xFF76570D);
-    return SafeArea(
-      top: false,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-        child: Column(
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: DecoratedBox(
-                      decoration: ShapeDecoration(
-                        color: dgeGold.withValues(alpha: .13),
-                        shape: const StadiumBorder(),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        child: Text(
-                          'DGE Space Voice',
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: goldInk,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                IconButton.filledTonal(
-                  tooltip: 'Close voice call',
-                  onPressed: () => Navigator.pop(context),
-                  icon: const Icon(Icons.keyboard_arrow_down),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: dgeGold.withValues(alpha: .10),
-                border: Border.all(
-                  color: dgeGold.withValues(alpha: .16),
-                  width: 6,
-                ),
-              ),
-              child: SizedBox.square(
-                dimension: 114,
-                child: Center(child: _ChatAvatar(name: name, radius: 38)),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              name,
-              textAlign: TextAlign.center,
-              style: theme.textTheme.titleLarge,
-            ),
-            const SizedBox(height: 5),
-            Text(
-              'Voice calling is unavailable in this app',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodySmall,
-            ),
-            const SizedBox(height: 24),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                const _CallControl(label: 'Mute', icon: Icons.mic_off_outlined),
-                _CallControl(
-                  label: 'Close',
-                  icon: Icons.call_end_rounded,
-                  onPressed: () => Navigator.pop(context),
-                ),
-                const _CallControl(
-                  label: 'Speaker',
-                  icon: Icons.volume_up_outlined,
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _CallControl extends StatelessWidget {
-  const _CallControl({required this.label, required this.icon, this.onPressed});
-
-  final String label;
-  final IconData icon;
-  final VoidCallback? onPressed;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    mainAxisSize: MainAxisSize.min,
-    spacing: 4,
-    children: [
-      IconButton.filled(
-        onPressed: onPressed,
-        tooltip: label,
-        style: IconButton.styleFrom(
-          backgroundColor: const Color(0xFFD62743),
-          foregroundColor: Colors.white,
-          disabledBackgroundColor: _chatInset(context),
-          minimumSize: const Size.square(50),
-        ),
-        icon: Icon(icon),
-      ),
-      Text(label, style: Theme.of(context).textTheme.labelSmall),
-    ],
   );
 }
 

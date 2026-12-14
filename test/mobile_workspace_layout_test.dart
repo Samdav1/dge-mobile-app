@@ -78,10 +78,8 @@ void main() {
       );
       expect((grip.decoration as ShapeDecoration).color, dgeGold);
       expect(find.text('Create Services').hitTestable(), findsOneWidget);
-      expect(
-        tester.widget<Text>(find.text('0/100 (min 10)')).style?.color,
-        dgeGold,
-      );
+      expect(find.text('At least 10 characters'), findsOneWidget);
+      expect(find.text('0 / 1000'), findsOneWidget);
       expect(
         tester.widget<BottomSheet>(find.byType(BottomSheet)).backgroundColor,
         Colors.white,
@@ -458,10 +456,13 @@ void main() {
       expect(find.text('TOTAL HELD IN ESCROW'), findsOneWidget);
       expect(find.text('1 Active Contract'), findsOneWidget);
       expect(find.text('Work submitted'), findsOneWidget);
-      expect(find.byIcon(Icons.shield_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.shield_outlined), findsNothing);
       expect(
-        tester.widget<Icon>(find.byIcon(Icons.shield_outlined)).color,
-        dgeGold,
+        tester
+            .widget<Text>(find.text('Protected by DGE Smart Escrow'))
+            .style
+            ?.fontSize,
+        11,
       );
       expect(
         find.widgetWithText(CircleAvatar, providerView ? 'C' : 'P'),

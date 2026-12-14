@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../core/widgets/dge_input.dart';
 import '../../../core/widgets/dge_bottom_sheet.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../../../core/widgets/dge_app_bar.dart';
@@ -12,6 +13,7 @@ import '../../auth/presentation/auth_controller.dart';
 import '../../workspace/presentation/inbox_page.dart';
 import '../../workspace/presentation/negotiations_page.dart';
 import '../../workspace/presentation/rides_page.dart';
+import '../../workspace/presentation/points_page.dart';
 import '../../workspace/presentation/wallet_page.dart';
 import '../domain/ecosystem_repository.dart';
 import 'account_page.dart';
@@ -167,6 +169,9 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
           onBookRide: _openRides,
           onNotifications: () => _openSection(EcosystemSection.notifications),
           onEscrow: () => _openSection(EcosystemSection.escrow),
+          onPoints: () => navigator.push<void>(
+            MaterialPageRoute<void>(builder: (_) => const DgePointsPage()),
+          ),
         ),
       ),
     );
@@ -372,23 +377,22 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
     );
   }
 
-  Widget _catalogSearch({bool inCategory = false}) {
-    final theme = Theme.of(context);
-    return SearchBar(
-      controller: _search,
-      focusNode: _searchFocus,
-      hintText: inCategory
-          ? 'Search this category…'
-          : 'Search services or categories…',
-      leading: const Icon(Icons.search),
-      onChanged: _setSearch,
-      onSubmitted: (value) {
-        _debounce?.cancel();
-        _applySearch(value);
-      },
-      trailing: [
-        if (_searchText.isNotEmpty)
-          IconButton(
+  Widget _catalogSearch({bool inCategory = false}) => DgeInput(
+    label: inCategory
+        ? 'Search this category'
+        : 'Search services or categories',
+    controller: _search,
+    focusNode: _searchFocus,
+    textInputAction: TextInputAction.search,
+    prefixIcon: const Icon(Icons.search),
+    onChanged: _setSearch,
+    onSubmitted: (value) {
+      _debounce?.cancel();
+      _applySearch(value);
+    },
+    suffixIcon: _searchText.isEmpty
+        ? null
+        : IconButton(
             tooltip: 'Clear search',
             icon: const Icon(Icons.close),
             onPressed: () {
@@ -397,19 +401,7 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
               _applySearch('');
             },
           ),
-      ],
-      constraints: const BoxConstraints(minHeight: 46),
-      backgroundColor: WidgetStatePropertyAll(
-        theme.brightness == Brightness.dark
-            ? const Color(0xFF2B2B2B)
-            : Colors.white,
-      ),
-      shape: WidgetStatePropertyAll(
-        RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-      elevation: const WidgetStatePropertyAll(0),
-    );
-  }
+  );
 
   Widget _browseCategory({
     required String categoryId,
@@ -484,12 +476,14 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
                       DropdownButtonFormField<String>(
                         key: ValueKey((categoryId, _serviceType)),
                         initialValue: _serviceType ?? '',
-                        decoration: const InputDecoration(
-                          labelText: 'Service type',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                          prefixIcon: Icon(Icons.tune, size: 18),
-                        ),
+                        decoration:
+                            dgeSelectDecoration(
+                              context,
+                              label: 'Service type',
+                            ).copyWith(
+                              isDense: true,
+                              prefixIcon: const Icon(Icons.tune, size: 18),
+                            ),
                         items: const [
                           DropdownMenuItem(value: '', child: Text('All Types')),
                           DropdownMenuItem(
@@ -1796,20 +1790,21 @@ class _ServiceOfferSheetState extends State<_ServiceOfferSheet> {
         ),
         Text('Listed price · ${_price(widget.listedPrice)}'),
         const SizedBox(height: 12),
-        TextField(
+        DgeInput(
+          label: 'Proposed price',
           controller: _priceInput,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: InputDecoration(
-            labelText: 'Proposed price',
-            errorText: _error,
-          ),
+          currency: true,
+          errorText: _error,
+          onChanged: (_) {
+            if (_error != null) setState(() => _error = null);
+          },
         ),
         const SizedBox(height: 10),
-        TextField(
+        DgeInput(
+          label: 'Message (optional)',
           controller: _messageInput,
           maxLines: 3,
           maxLength: 300,
-          decoration: const InputDecoration(labelText: 'Message (optional)'),
         ),
         FilledButton(onPressed: _submit, child: const Text('Send Offer')),
       ],

@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/widgets/dge_input.dart';
 import '../../../core/widgets/dge_bottom_sheet.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../../../core/widgets/dge_app_bar.dart';
@@ -123,19 +124,18 @@ class _JobBoardState extends ConsumerState<JobBoard> {
           ),
           if (!widget.mine) ...[
             const SizedBox(height: 16),
-            SearchBar(
+            DgeInput(
+              label: 'Search open jobs',
+              hint: 'Job title or keyword',
               controller: _search,
-              hintText: 'Search open jobs',
-              leading: const Icon(Icons.search),
+              textInputAction: TextInputAction.search,
+              prefixIcon: const Icon(Icons.search),
               onSubmitted: (_) => _applySearch(),
-              trailing: [
-                IconButton(
-                  tooltip: 'Apply job search',
-                  onPressed: _applySearch,
-                  icon: const Icon(Icons.arrow_forward),
-                ),
-              ],
-              elevation: const WidgetStatePropertyAll(0),
+              suffixIcon: IconButton(
+                tooltip: 'Apply job search',
+                onPressed: _applySearch,
+                icon: const Icon(Icons.arrow_forward),
+              ),
             ),
             const SizedBox(height: 10),
             SizedBox(
@@ -723,7 +723,7 @@ class _EditServicePageState extends ConsumerState<_EditServicePage> {
           _input(_description, 'Description', lines: 4, enabled: !_busy),
           DropdownButtonFormField<String>(
             initialValue: _type,
-            decoration: const InputDecoration(labelText: 'Service type'),
+            decoration: dgeSelectDecoration(context, label: 'Service type'),
             onChanged: _busy ? null : (value) => setState(() => _type = value!),
             items: [
               for (final type in ['physical', 'online', 'hybrid'])
@@ -894,7 +894,10 @@ class _JobFiltersDrawerState extends ConsumerState<_JobFiltersDrawer> {
                 initialValue: rows.any((row) => row.id == _categoryId)
                     ? _categoryId
                     : null,
-                decoration: _filterDecoration('Service category'),
+                decoration: dgeSelectDecoration(
+                  context,
+                  label: 'Service category',
+                ),
                 isExpanded: true,
                 onChanged: (value) => _categoryId = value,
                 items: [
@@ -913,11 +916,11 @@ class _JobFiltersDrawerState extends ConsumerState<_JobFiltersDrawer> {
               (_city, 'City / Area'),
             ]) ...[
               const SizedBox(height: 10),
-              TextField(
+              DgeInput(
+                label: label,
                 controller: controller,
                 textCapitalization: TextCapitalization.words,
                 onChanged: (_) => _nearMe = false,
-                decoration: _filterDecoration(label),
               ),
             ],
             const SizedBox(height: 8),
@@ -953,23 +956,6 @@ class _JobFiltersDrawerState extends ConsumerState<_JobFiltersDrawer> {
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  InputDecoration _filterDecoration(String label) {
-    final border = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(12),
-      borderSide: const BorderSide(color: Color(0xFFECE8E1)),
-    );
-    return InputDecoration(
-      labelText: label,
-      filled: true,
-      fillColor: const Color(0xFFF8F7F4),
-      border: border,
-      enabledBorder: border,
-      focusedBorder: border.copyWith(
-        borderSide: const BorderSide(color: dgeGold),
       ),
     );
   }
@@ -1106,18 +1092,13 @@ Widget _input(
   ValueChanged<String>? onChanged,
 }) => Padding(
   padding: const EdgeInsets.symmetric(vertical: 6),
-  child: TextField(
+  child: DgeInput(
+    label: label,
     controller: controller,
     enabled: enabled,
     maxLines: lines,
-    keyboardType: numeric
-        ? const TextInputType.numberWithOptions(decimal: true)
-        : null,
+    currency: numeric,
     onChanged: onChanged,
-    decoration: InputDecoration(
-      labelText: label,
-      border: const OutlineInputBorder(),
-    ),
   ),
 );
 

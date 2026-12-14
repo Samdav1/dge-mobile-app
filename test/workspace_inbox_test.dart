@@ -137,17 +137,15 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Voice call'));
       await tester.pumpAndSettle();
-      final call = find.text('DGE Space Voice');
-      expect(call, findsOneWidget);
+      final feedback = find.text(
+        'Voice calls require the mobile app and an active connection.',
+      );
+      expect(feedback, findsOneWidget);
       expect(
-        Theme.of(tester.element(call)).brightness,
+        Theme.of(tester.element(feedback)).brightness,
         theme == ThemeMode.dark ? Brightness.dark : Brightness.light,
       );
-      expect(
-        find.text('Voice calling is unavailable in this app'),
-        findsOneWidget,
-      );
-      await tester.tap(find.byTooltip('Close voice call'));
+      await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
       expect(drawer, findsOneWidget);
     }
@@ -410,7 +408,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Access Bank'));
       await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextFormField), '0123456789');
+      await tester.enterText(find.byType(TextField), '0123456789');
       final save = find.text('Save Account');
       await tester.ensureVisible(save);
       await tester.pumpAndSettle();

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show FutureProviderFamily;
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/widgets/dge_input.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../../../core/widgets/dge_app_bar.dart';
 import '../data/workspace_api.dart';
@@ -152,20 +153,10 @@ class _WorkspaceProfileState extends ConsumerState<WorkspaceProfile> {
                 spacing: 6,
                 children: [
                   for (final tab in _SettingsTab.values)
-                    ChoiceChip(
-                      label: Text(tab.label),
-                      avatar: Icon(tab.icon, size: 15),
-                      showCheckmark: false,
+                    _ProfileTabChip(
+                      tab: tab,
                       selected: _tab == tab,
-                      selectedColor: dgeGold.withValues(alpha: .16),
-                      backgroundColor: settingsSurface(context),
-                      side: BorderSide(
-                        color: _tab == tab ? dgeGold : settingsBorder(context),
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      onSelected: (_) => setState(() => _tab = tab),
+                      onSelected: () => setState(() => _tab = tab),
                     ),
                 ],
               ),
@@ -209,6 +200,44 @@ class _WorkspaceProfileState extends ConsumerState<WorkspaceProfile> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _ProfileTabChip extends StatelessWidget {
+  const _ProfileTabChip({
+    required this.tab,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  final _SettingsTab tab;
+  final bool selected;
+  final VoidCallback onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = settingsDark(context);
+    final accent = dark ? const Color(0xFFF5DB93) : const Color(0xFF5F4108);
+    final foreground = selected ? accent : theme.colorScheme.onSurfaceVariant;
+    return ChoiceChip(
+      label: Text(tab.label),
+      labelStyle: theme.textTheme.labelLarge?.copyWith(
+        color: foreground,
+        fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+      ),
+      avatar: Icon(tab.icon, size: 16, color: foreground),
+      showCheckmark: false,
+      selected: selected,
+      selectedColor: dark ? const Color(0xFF3E2F17) : const Color(0xFFF7E8BB),
+      backgroundColor: settingsSurface(context),
+      side: BorderSide(
+        color: selected ? dgeGold : settingsBorder(context),
+        width: selected ? 1.25 : 1,
+      ),
+      shape: const StadiumBorder(),
+      onSelected: (_) => onSelected(),
     );
   }
 }
@@ -398,38 +427,33 @@ class _SettingsEditorState extends ConsumerState<_SettingsEditor> {
     Widget? icon,
   }) {
     final controller = _controllers[key]!;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 5,
-      children: [
-        Text(label, style: Theme.of(context).textTheme.labelMedium),
-        if (choices != null)
-          DropdownButtonFormField<String>(
-            key: ValueKey((key, _initial(widget.row, key))),
-            initialValue: controller.text,
-            isExpanded: true,
-            decoration: settingsField(context, hint ?? label),
-            items: [
-              for (final option in {'', ...choices, controller.text})
-                DropdownMenuItem(
-                  value: option,
-                  child: Text(
-                    option.isEmpty ? hint ?? label : workspaceStatus(option),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-            ],
-            onChanged: _busy ? null : (value) => controller.text = value ?? '',
-          )
-        else
-          TextFormField(
-            controller: controller,
-            maxLines: lines,
-            enabled: !_busy,
-            keyboardType: keyboard,
-            decoration: settingsField(context, hint ?? label, icon: icon),
+    if (choices == null) {
+      return DgeInput(
+        label: label,
+        hint: hint,
+        controller: controller,
+        maxLines: lines,
+        enabled: !_busy,
+        keyboardType: keyboard,
+        suffixIcon: icon,
+      );
+    }
+    return DropdownButtonFormField<String>(
+      key: ValueKey((key, _initial(widget.row, key))),
+      initialValue: controller.text,
+      isExpanded: true,
+      decoration: dgeSelectDecoration(context, label: label, hint: hint),
+      items: [
+        for (final option in {'', ...choices, controller.text})
+          DropdownMenuItem(
+            value: option,
+            child: Text(
+              option.isEmpty ? hint ?? label : workspaceStatus(option),
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
       ],
+      onChanged: _busy ? null : (value) => controller.text = value ?? '',
     );
   }
 

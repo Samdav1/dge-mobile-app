@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/widgets/dge_bottom_sheet.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../../../core/widgets/dge_app_bar.dart';
+import '../../../core/widgets/dge_input.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../domain/ecosystem_repository.dart';
 import '../domain/job_location.dart';
@@ -237,6 +238,8 @@ class _JobApplicationState extends ConsumerState<_JobApplication> {
   String? _serviceId;
   bool _submitting = false;
   String? _error;
+  String? _priceError;
+  String? _serviceError;
 
   @override
   void dispose() {
@@ -261,14 +264,16 @@ class _JobApplicationState extends ConsumerState<_JobApplication> {
     final serviceId = _serviceId;
     final cents = _parsePrice();
     if (session == null) return;
-    if (serviceId == null ||
-        !services.any((item) => item.service.id == serviceId) ||
-        cents == null ||
-        cents <= 0) {
-      setState(
-        () =>
-            _error = 'Select an approved service and enter a valid bid price.',
-      );
+    final serviceValid =
+        serviceId != null &&
+        services.any((item) => item.service.id == serviceId);
+    final priceValid = cents != null && cents > 0;
+    if (!serviceValid || !priceValid) {
+      setState(() {
+        _serviceError = serviceValid ? null : 'Select an approved service.';
+        _priceError = priceValid ? null : 'Enter a bid price above zero.';
+        _error = null;
+      });
       return;
     }
 
@@ -295,6 +300,32 @@ class _JobApplicationState extends ConsumerState<_JobApplication> {
     }
   }
 
+  Future<void> _createService() async {
+    final saved = await widget.createService(context);
+    if (!mounted || saved != true) return;
+    ref.invalidate(bidServicesProvider);
+    ref.invalidate(ownedServicesProvider);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Service submitted for review.')),
+    );
+  }
+
+  void _usePreset(int cents) {
+    final fraction = cents % 100;
+    final amount = fraction == 0
+        ? '${cents ~/ 100}'
+        : '${cents ~/ 100}.${fraction.toString().padLeft(2, '0')}';
+    _price.value = TextEditingValue(
+      text: amount,
+      selection: TextSelection.collapsed(offset: amount.length),
+    );
+    _clearPriceError();
+  }
+
+  void _clearPriceError() {
+    if (_priceError != null) setState(() => _priceError = null);
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(bidServicesProvider);
@@ -304,56 +335,73 @@ class _JobApplicationState extends ConsumerState<_JobApplication> {
     final selected = services.any((item) => item.service.id == _serviceId)
         ? _serviceId
         : null;
+    final locked = _submitting || services.isEmpty;
+    final job = widget.job;
+    final span = job.maxCents - job.minCents;
+    final presets = span < 0
+        ? const <int>{}
+        : {job.minCents + span ~/ 4, job.minCents + span ~/ 2, job.maxCents};
+    final text = Theme.of(context).textTheme;
     return PopScope(
       canPop: !_submitting,
       child: _Sheet(
         title: 'Apply for Job',
         closeEnabled: !_submitting,
+        footer: FilledButton(
+          style: FilledButton.styleFrom(
+            minimumSize: const Size.fromHeight(48),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ).merge(goldLoadingStyle(loading: _submitting)),
+          onPressed: locked ? null : () => _submit(services),
+          child: ButtonLoadingLabel(loading: _submitting, label: 'Submit Bid'),
+        ),
         children: [
-          Text(widget.job.title, style: Theme.of(context).textTheme.titleLarge),
-          Text('Budget · ${jobBudget(context, widget.job)}'),
-          const SizedBox(height: 16),
-          if (state.isLoading) const LinearProgressIndicator(),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: dgeInputSurface,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                spacing: 12,
+                children: [
+                  Expanded(child: Text(job.title, style: text.titleSmall)),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text('BUDGET', style: text.labelSmall),
+                        Text(
+                          jobBudget(context, job),
+                          textAlign: TextAlign.end,
+                          style: text.titleSmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (state.isLoading) const LinearProgressIndicator(minHeight: 2),
           if (state.hasError)
             _Retry(
               error: state.error,
               onPressed: () => ref.invalidate(bidServicesProvider),
             ),
           if (state is AsyncData<List<OwnedService>> && services.isEmpty)
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  children: [
-                    const Text(
-                      'You need an approved service before you can bid.',
-                    ),
-                    TextButton(
-                      onPressed: () async {
-                        final saved = await widget.createService(context);
-                        if (context.mounted && saved == true) {
-                          ref.invalidate(bidServicesProvider);
-                          ref.invalidate(ownedServicesProvider);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Service submitted for review.'),
-                            ),
-                          );
-                        }
-                      },
-                      child: const Text('Create Service Profile'),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            _ServiceRequired(onCreate: _createService),
           if (services.isNotEmpty)
             DropdownButtonFormField<String>(
               initialValue: selected,
               isExpanded: true,
-              decoration: const InputDecoration(
-                labelText: 'Select your approved service',
-              ),
+              decoration: dgeSelectDecoration(
+                context,
+                label: 'Select your approved service',
+              ).copyWith(errorText: _serviceError),
               items: [
                 for (final listing in services)
                   DropdownMenuItem(
@@ -366,47 +414,113 @@ class _JobApplicationState extends ConsumerState<_JobApplication> {
               ],
               onChanged: _submitting
                   ? null
-                  : (value) => setState(() => _serviceId = value),
+                  : (value) => setState(() {
+                      _serviceId = value;
+                      _serviceError = null;
+                    }),
             ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _price,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            enabled: !_submitting && services.isNotEmpty,
-            decoration: const InputDecoration(
-              labelText: 'Your bid price',
-              prefixText: '₦ ',
-              border: OutlineInputBorder(),
-            ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              DgeInput(
+                label: 'Your bid price',
+                hint: '0.00',
+                controller: _price,
+                currency: true,
+                enabled: !locked,
+                errorText: _priceError,
+                onChanged: (_) => _clearPriceError(),
+              ),
+              const SizedBox(height: 4),
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _price,
+                builder: (context, _, _) => Wrap(
+                  spacing: 8,
+                  runSpacing: 2,
+                  children: [
+                    for (final cents in presets)
+                      if (cents > 0)
+                        ChoiceChip(
+                          label: Text(_money(context, cents)),
+                          shape: const StadiumBorder(),
+                          selected: _parsePrice() == cents,
+                          selectedColor: dgeGold,
+                          showCheckmark: false,
+                          onSelected: locked ? null : (_) => _usePreset(cents),
+                        ),
+                  ],
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 12),
-          TextField(
+          DgeInput(
+            label: 'Cover message (optional)',
+            hint: 'Briefly explain why you’re a great fit…',
             controller: _message,
-            enabled: !_submitting && services.isNotEmpty,
-            maxLines: 4,
+            enabled: !locked,
+            maxLines: 3,
             maxLength: 300,
-            decoration: const InputDecoration(
-              labelText: 'Cover message (optional)',
-              alignLabelWithHint: true,
-              border: OutlineInputBorder(),
-            ),
+            textCapitalization: TextCapitalization.sentences,
           ),
           if (_error case final error?)
-            Semantics(liveRegion: true, child: Text(error)),
-          FilledButton(
-            style: goldLoadingStyle(loading: _submitting),
-            onPressed: _submitting || services.isEmpty
-                ? null
-                : () => _submit(services),
-            child: ButtonLoadingLabel(
-              loading: _submitting,
-              label: 'Submit Bid',
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                error,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
             ),
-          ),
         ],
       ),
     );
   }
+}
+
+class _ServiceRequired extends StatelessWidget {
+  const _ServiceRequired({required this.onCreate});
+
+  final VoidCallback onCreate;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(12),
+    decoration: BoxDecoration(
+      color: const Color(0xFFFDF6E3),
+      border: Border.all(color: const Color(0xFFF3E2B3)),
+      borderRadius: BorderRadius.circular(14),
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 8,
+      children: [
+        const Icon(Icons.shield_outlined, color: dgeInputGold, size: 20),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 4,
+            children: [
+              Text(
+                'Service Profile Required',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              const Text('You need an approved service before you can bid.'),
+              FilledButton.icon(
+                onPressed: onCreate,
+                icon: const Icon(Icons.arrow_forward, size: 16),
+                iconAlignment: IconAlignment.end,
+                style: FilledButton.styleFrom(
+                  backgroundColor: dgeGold,
+                  minimumSize: const Size(0, 36),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+                label: const Text('Create Service Profile'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class _Sheet extends StatelessWidget {
@@ -414,40 +528,63 @@ class _Sheet extends StatelessWidget {
     required this.title,
     required this.children,
     this.closeEnabled = true,
+    this.footer,
   });
 
   final String title;
   final List<Widget> children;
   final bool closeEnabled;
+  final Widget? footer;
 
   @override
   Widget build(BuildContext context) => Padding(
     padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
     child: SafeArea(
       top: false,
-      child: ListView(
-        shrinkWrap: true,
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  title,
-                  style: Theme.of(context).textTheme.titleLarge,
+          Padding(
+            padding: const EdgeInsetsDirectional.only(start: 16, end: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    title,
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
                 ),
-              ),
-              IconButton(
-                tooltip: 'Close',
-                icon: const Icon(Icons.close, color: dgeGold),
-                onPressed: closeEnabled
-                    ? () => Navigator.of(context).pop()
-                    : null,
-              ),
-            ],
+                IconButton(
+                  tooltip: 'Close',
+                  icon: const Icon(Icons.close, color: dgeGold),
+                  onPressed: closeEnabled
+                      ? () => Navigator.of(context).pop()
+                      : null,
+                ),
+              ],
+            ),
           ),
-          const SizedBox(height: 8),
-          ...children,
+          Flexible(
+            child: ListView(
+              shrinkWrap: true,
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: EdgeInsets.fromLTRB(16, 4, 16, footer == null ? 20 : 12),
+              children: footer == null
+                  ? children
+                  : [
+                      for (var i = 0; i < children.length; i++) ...[
+                        if (i > 0) const SizedBox(height: 12),
+                        children[i],
+                      ],
+                    ],
+            ),
+          ),
+          if (footer case final button?)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+              child: button,
+            ),
         ],
       ),
     ),

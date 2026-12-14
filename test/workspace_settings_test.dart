@@ -85,7 +85,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Personal Details'), findsOneWidget);
       expect(find.text('Sam David'), findsOneWidget);
-      final first = find.widgetWithText(TextFormField, 'Sam');
+      final first = find.widgetWithText(TextField, 'Sam');
       await tester.enterText(first, 'Samuel');
       final save = find.text('Save Changes');
       expect(save.hitTestable(), findsOneWidget);
@@ -113,6 +113,69 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final mode in [ThemeMode.light, ThemeMode.dark]) {
+    testWidgets('active profile tabs are readable in ${mode.name} mode', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(320, 660));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final dio = Dio(BaseOptions(baseUrl: 'https://example.test/v1/'));
+      addTearDown(dio.close);
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) => handler.resolve(
+            Response<Object?>(
+              requestOptions: request,
+              data: <String, Object?>{},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workspaceApiProvider.overrideWithValue(WorkspaceApi(dio, 'token')),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light,
+            darkTheme: AppTheme.dark,
+            themeMode: mode,
+            home: const WorkspaceProfile(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      void expectReadable(String label) {
+        final chip = tester.widget<ChoiceChip>(
+          find.widgetWithText(ChoiceChip, label),
+        );
+        final textColor = chip.labelStyle!.color!;
+        final fill = chip.selectedColor!;
+        final textLuminance = textColor.computeLuminance();
+        final fillLuminance = fill.computeLuminance();
+        final ratio = textLuminance > fillLuminance
+            ? (textLuminance + .05) / (fillLuminance + .05)
+            : (fillLuminance + .05) / (textLuminance + .05);
+        expect(chip.selected, isTrue);
+        expect((chip.avatar! as Icon).color, textColor);
+        expect(ratio, greaterThanOrEqualTo(4.5));
+      }
+
+      expectReadable('Profile');
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Portfolio'));
+      await tester.pumpAndSettle();
+      expectReadable('Portfolio');
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Profile'))
+            .selected,
+        isFalse,
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('creates, filters, and opens a support ticket on a small phone', (
     tester,

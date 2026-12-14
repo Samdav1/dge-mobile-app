@@ -6,6 +6,7 @@ import 'package:sentry_flutter/sentry_flutter.dart';
 import '../features/auth/presentation/auth_controller.dart';
 import '../features/ecosystem/data/api_ecosystem_repository.dart';
 import '../features/ecosystem/presentation/ecosystem_providers.dart';
+import '../features/workspace/data/google_ride_maps.dart';
 import '../features/workspace/presentation/workspace_ui.dart';
 import 'auth_dependencies.dart';
 import 'config/app_environment.dart';
@@ -19,6 +20,7 @@ Future<void> bootstrap(AppEnvironment environment) async {
   );
   WidgetsFlutterBinding.ensureInitialized();
   await const RuntimeSecurity().start(environment);
+  await initializeGoogleRideMaps();
 
   await SentryFlutter.init(
     (options) {

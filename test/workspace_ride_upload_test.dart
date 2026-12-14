@@ -100,10 +100,7 @@ void main() {
     await tester.ensureVisible(find.text('Negotiate'));
     await tester.tap(find.text('Negotiate'));
     await tester.pumpAndSettle();
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Your offer (NGN)'),
-      '3450.50',
-    );
+    await tester.enterText(find.byType(TextField), '3450.50');
     await tester.tap(find.text('Use Fare Offer'));
     await tester.pumpAndSettle();
     expect(requests, hasLength(1));

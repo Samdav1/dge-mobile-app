@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../core/widgets/dge_input.dart';
 import '../../../../core/widgets/button_loading_label.dart';
 import '../../../../core/widgets/dge_app_bar.dart';
 import '../../domain/entities/auth_failure.dart';
@@ -182,7 +183,7 @@ class _PasswordRecoveryPageState extends ConsumerState<PasswordRecoveryPage> {
               const SizedBox(height: 12),
               if (_step == _Step.sent) const Spacer(),
               _heading(ink, muted),
-              if (_step == _Step.email) _emailForm(surface, ink, muted),
+              if (_step == _Step.email) _emailForm(surface),
               if (_step == _Step.password) _passwordForm(surface, ink, muted),
               if (_step == _Step.sent) _sentDetails(surface, ink),
               if (_feedback case final feedback?)
@@ -275,7 +276,7 @@ class _PasswordRecoveryPageState extends ConsumerState<PasswordRecoveryPage> {
     );
   }
 
-  Widget _emailForm(Color surface, Color ink, Color muted) => DecoratedBox(
+  Widget _emailForm(Color surface) => DecoratedBox(
     decoration: BoxDecoration(
       color: surface,
       borderRadius: BorderRadius.circular(16),
@@ -292,23 +293,15 @@ class _PasswordRecoveryPageState extends ConsumerState<PasswordRecoveryPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TextField(
+          DgeInput(
+            label: 'Email address',
             controller: _email,
             enabled: !_busy,
             keyboardType: TextInputType.emailAddress,
             autofillHints: const [AutofillHints.email],
             textInputAction: TextInputAction.done,
             onSubmitted: (_) => _sendLink(),
-            style: TextStyle(color: ink),
-            decoration: InputDecoration(
-              labelText: 'Email address',
-              labelStyle: TextStyle(color: muted),
-              prefixIcon: const Icon(Icons.alternate_email, color: dgeGold),
-              filled: true,
-              fillColor: surface,
-              enabledBorder: _fieldBorder(),
-              focusedBorder: _fieldBorder(width: 1.5),
-            ),
+            prefixIcon: const Icon(Icons.alternate_email, color: dgeGold),
           ),
           const SizedBox(height: 14),
           _action('Send Reset Link', _sendLink),
@@ -350,16 +343,9 @@ class _PasswordRecoveryPageState extends ConsumerState<PasswordRecoveryPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _passwordField(
-            _password,
-            'New password',
-            _showPassword,
-            () {
-              setState(() => _showPassword = !_showPassword);
-            },
-            ink,
-            muted,
-          ),
+          _passwordField(_password, 'New password', _showPassword, () {
+            setState(() => _showPassword = !_showPassword);
+          }),
           const SizedBox(height: 12),
           DecoratedBox(
             decoration: BoxDecoration(
@@ -415,8 +401,6 @@ class _PasswordRecoveryPageState extends ConsumerState<PasswordRecoveryPage> {
             () {
               setState(() => _showConfirmation = !_showConfirmation);
             },
-            ink,
-            muted,
           ),
           if (_confirmation.text.isNotEmpty)
             Padding(
@@ -445,40 +429,23 @@ class _PasswordRecoveryPageState extends ConsumerState<PasswordRecoveryPage> {
     String label,
     bool visible,
     VoidCallback toggle,
-    Color ink,
-    Color muted,
-  ) => TextField(
+  ) => DgeInput(
+    label: label,
     controller: controller,
     enabled: !_busy,
     obscureText: !visible,
-    style: TextStyle(color: ink),
     autocorrect: false,
     enableSuggestions: false,
     autofillHints: const [AutofillHints.newPassword],
     onChanged: (_) => setState(() {}),
-    decoration: InputDecoration(
-      labelText: label,
-      labelStyle: TextStyle(color: muted),
-      prefixIcon: const Icon(Icons.lock_outline),
-      suffixIcon: IconButton(
-        tooltip: visible ? 'Hide password' : 'Show password',
-        onPressed: toggle,
-        icon: Icon(
-          visible ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-        ),
+    prefixIcon: const Icon(Icons.lock_outline),
+    suffixIcon: IconButton(
+      tooltip: visible ? 'Hide password' : 'Show password',
+      onPressed: toggle,
+      icon: Icon(
+        visible ? Icons.visibility_off_outlined : Icons.visibility_outlined,
       ),
-      filled: true,
-      fillColor: Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFF121212)
-          : const Color(0xFFF8F7F4),
-      enabledBorder: _fieldBorder(),
-      focusedBorder: _fieldBorder(width: 1.5),
     ),
-  );
-
-  OutlineInputBorder _fieldBorder({double width = 1}) => OutlineInputBorder(
-    borderRadius: BorderRadius.circular(12),
-    borderSide: BorderSide(color: dgeGold, width: width),
   );
 
   Widget _action(String label, VoidCallback action) => FilledButton(

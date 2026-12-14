@@ -4,6 +4,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/widgets/dge_input.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../../../core/widgets/dge_app_bar.dart';
 import '../../../core/widgets/dge_drawer_handle.dart';
@@ -223,6 +224,7 @@ class _CreateServiceDrawerState extends ConsumerState<CreateServiceDrawer> {
                             _price,
                             'Enter price',
                             numeric: true,
+                            currency: true,
                             validator: (value) {
                               final price = _decimal(value ?? '');
                               return price == null || price <= 0
@@ -293,7 +295,7 @@ class _CreateServiceDrawerState extends ConsumerState<CreateServiceDrawer> {
                           DropdownButtonFormField<String>(
                             initialValue: _type,
                             isExpanded: true,
-                            decoration: _decoration(''),
+                            decoration: dgeSelectDecoration(context),
                             hint: const Text('Select service type'),
                             items: [
                               for (final type in _types.entries)
@@ -365,57 +367,32 @@ class _CreateServiceDrawerState extends ConsumerState<CreateServiceDrawer> {
     int? minLength,
     int? maxLength,
     bool numeric = false,
+    bool currency = false,
     FormFieldValidator<String>? validator,
   }) => Padding(
     padding: const EdgeInsets.only(bottom: 20),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Expanded(child: Text(label)),
-            if (minLength != null && maxLength != null)
-              ValueListenableBuilder(
-                valueListenable: controller,
-                builder: (context, value, _) {
-                  final count = value.text.trim().characters.length;
-                  return Text(
-                    '$count/$maxLength (min $minLength)',
-                    style: Theme.of(context).textTheme.bodySmall
-                        ?.copyWith(color: dgeGold),
-                  );
-                },
-              ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Semantics(
-          label: label,
-          child: TextFormField(
-            controller: controller,
-            enabled: !_busy,
-            cursorErrorColor: dgeGold,
-            maxLines: lines,
-            maxLength: maxLength,
-            keyboardType: numeric
-                ? const TextInputType.numberWithOptions(decimal: true)
-                : lines > 1
-                ? TextInputType.multiline
-                : TextInputType.text,
-            decoration: _decoration(hint).copyWith(counterText: ''),
-            validator:
-                validator ??
-                (minLength == null
-                    ? null
-                    : (value) {
-                        final count = (value ?? '').trim().characters.length;
-                        return count < minLength
-                            ? 'Enter at least $minLength characters.'
-                            : null;
-                      }),
-          ),
-        ),
-      ],
+    child: DgeInput(
+      label: label,
+      hint: hint,
+      helperText: minLength == null ? null : 'At least $minLength characters',
+      controller: controller,
+      enabled: !_busy,
+      currency: currency,
+      maxLines: lines,
+      maxLength: maxLength,
+      keyboardType: numeric
+          ? const TextInputType.numberWithOptions(decimal: true)
+          : null,
+      validator:
+          validator ??
+          (minLength == null
+              ? null
+              : (value) {
+                  final count = (value ?? '').trim().characters.length;
+                  return count < minLength
+                      ? 'Enter at least $minLength characters.'
+                      : null;
+                }),
     ),
   );
 
@@ -481,28 +458,6 @@ class _CreateServiceDrawerState extends ConsumerState<CreateServiceDrawer> {
     liveRegion: true,
     child: Text(text, style: const TextStyle(color: dgeGold)),
   );
-
-  InputDecoration _decoration(String hint) {
-    final border = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(12),
-      borderSide: const BorderSide(color: Color(0xFFE0E2E7)),
-    );
-    final goldBorder = border.copyWith(
-      borderSide: const BorderSide(color: dgeGold),
-    );
-    return InputDecoration(
-      hintText: hint,
-      filled: true,
-      fillColor: const Color(0xFFF8F7F4),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-      border: border,
-      enabledBorder: border,
-      focusedBorder: goldBorder,
-      errorBorder: goldBorder,
-      focusedErrorBorder: goldBorder,
-      errorStyle: const TextStyle(color: dgeGold),
-    );
-  }
 
   double? _decimal(String input) {
     final value = double.tryParse(input.trim());

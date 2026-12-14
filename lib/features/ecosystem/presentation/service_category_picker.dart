@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/widgets/dge_input.dart';
 import '../../../core/widgets/dge_app_bar.dart';
 import '../../../core/widgets/dge_bottom_sheet.dart';
 import '../domain/ecosystem_repository.dart';
@@ -59,12 +60,11 @@ class _ServiceCategoryPickerState extends State<ServiceCategoryPicker> {
           children: [
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: TextField(
+              child: DgeInput(
+                label: 'Find a category',
+                prefixIcon: const Icon(Icons.search),
+                textInputAction: TextInputAction.search,
                 onChanged: (value) => setState(() => _query = value.trim()),
-                decoration: const InputDecoration(
-                  labelText: 'Find a category',
-                  prefixIcon: Icon(Icons.search),
-                ),
               ),
             ),
             if (rows.isEmpty)

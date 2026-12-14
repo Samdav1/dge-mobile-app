@@ -31,7 +31,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Capture your identity document and selfie for DGE verification.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Record audio if your DGE verification session requires a video.</string>
+	<string>Use your microphone for DGE voice calls and video identity verification.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Choose a document photo to submit for DGE verification.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

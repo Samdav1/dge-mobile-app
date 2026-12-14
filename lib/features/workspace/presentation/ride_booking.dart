@@ -6,6 +6,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/widgets/dge_input.dart';
 import '../../../core/widgets/dge_app_bar.dart';
 import '../data/google_ride_maps.dart';
 import '../data/ride_tracking.dart';
@@ -970,14 +971,12 @@ class _ChooseRidePlaceState extends State<_ChooseRidePlace> {
       label: const Text('Set pin on map'),
     ),
     children: [
-      TextField(
+      DgeInput(
+        label: 'Search a place or address',
+        prefixIcon: const Icon(Icons.search),
         autofocus: true,
         enabled: !_selecting,
         onChanged: _search,
-        decoration: const InputDecoration(
-          prefixIcon: Icon(Icons.search),
-          hintText: 'Search a place or address',
-        ),
       ),
       if (_searching || _selecting) const LinearProgressIndicator(minHeight: 2),
       if (_status case final status?)

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dge_app/app/dge_app.dart';
 import 'package:dge_app/core/widgets/dge_app_bar.dart';
+import 'package:dge_app/core/widgets/dge_input.dart';
 import 'package:dge_app/features/auth/domain/entities/auth_credentials.dart';
 import 'package:dge_app/features/auth/domain/entities/auth_failure.dart';
 import 'package:dge_app/features/auth/domain/entities/auth_session.dart';
@@ -42,9 +43,11 @@ void main() {
     final catalog = _CatalogRepository();
     final workspace = Dio(BaseOptions(baseUrl: 'https://example.test/'));
     addTearDown(workspace.close);
+    RequestOptions? pointsPurchase;
     workspace.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) {
+          if (options.path == 'points/buy/wallet') pointsPurchase = options;
           handler.resolve(
             Response<Object?>(
               requestOptions: options,
@@ -57,6 +60,29 @@ void main() {
                   'state': 'Lagos',
                   'city': 'Ikeja',
                 },
+                'points/me' => {
+                  'balance': pointsPurchase == null ? 6 : 16,
+                  'rate_per_point': 100,
+                  'wallet_balance_naira': pointsPurchase == null ? 5000 : 4000,
+                  'equivalent_naira': pointsPurchase == null ? 600 : 1600,
+                  'min_purchase_points': 1,
+                  'signup_bonus_points': 10,
+                  'transactions': [
+                    {
+                      'points': 2,
+                      'type': 'spend',
+                      'status': 'successful',
+                      'description': 'Completed Ride Trip #5b0a',
+                    },
+                    {
+                      'points': 10,
+                      'type': 'signup_bonus',
+                      'status': 'successful',
+                      'description': 'Welcome bonus',
+                    },
+                  ],
+                },
+                'points/buy/wallet' => {'success': true},
                 'wallets/get_user_wallet' => [
                   {
                     'wallet_type': 'deposit',
@@ -146,16 +172,19 @@ void main() {
     );
     when(() => catalog.jobDetails('access', 'job'))
         .thenAnswer((_) async => job);
+    var bidEligible = false;
     when(() => catalog.bidServices('access')).thenAnswer(
-      (_) async => const [
-        (
-          service: service,
-          status: 'approved',
-          type: 'physical',
-          discount: false,
-          discountPercent: 0,
-        ),
-      ],
+      (_) async => bidEligible
+          ? const [
+              (
+                service: service,
+                status: 'approved',
+                type: 'physical',
+                discount: false,
+                discountPercent: 0,
+              ),
+            ]
+          : const [],
     );
     const bid = (
       serviceId: 'service',
@@ -342,22 +371,22 @@ void main() {
     await tester.tap(find.text('Create New Service'));
     await tester.pumpAndSettle();
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Enter service name'),
+      find.widgetWithText(TextField, 'Enter service name'),
       newService.name,
     );
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Enter description'),
+      find.widgetWithText(TextField, 'Enter description'),
       newService.description,
     );
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Enter price'),
+      find.widgetWithText(TextField, 'Enter price'),
       '2500',
     );
     final discount = find.text('Yes');
     await tester.ensureVisible(discount);
     await tester.tap(discount);
     await tester.pumpAndSettle();
-    final percent = find.widgetWithText(TextFormField, 'Enter percentage');
+    final percent = find.widgetWithText(TextField, 'Enter percentage');
     await tester.ensureVisible(percent);
     await tester.enterText(percent, '10');
     final serviceType = find.byType(DropdownButtonFormField<String>);
@@ -370,7 +399,7 @@ void main() {
     await tester.ensureVisible(category);
     await tester.tap(category);
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'e.g. design, logo, branding'),
+      find.widgetWithText(TextField, 'e.g. design, logo, branding'),
       'office, cleaning',
     );
     final create = find.text('Create Service');
@@ -420,10 +449,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Post a Job').hitTestable(), findsOneWidget);
     final drawer = find.byType(PostJobDrawer);
-    Finder jobField(String label) => find.descendant(
-      of: drawer,
-      matching: find.widgetWithText(TextFormField, label),
-    );
+    Finder jobField(String label) =>
+        find.descendant(of: drawer, matching: _inputWithLabel(label));
     await tester.enterText(jobField('Job Title *'), newJob.title);
     await tester.enterText(jobField('Description *'), newJob.description);
     tester.view.viewInsets = const FakeViewPadding(bottom: 245);
@@ -440,7 +467,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       tester
-          .widget<TextFormField>(jobField('City / Town / Locality'))
+          .widget<TextField>(jobField('City / Town / Locality'))
           .controller
           ?.text,
       'Ikeja',
@@ -487,18 +514,44 @@ void main() {
     await tester.tap(find.text('Apply for This Job'));
     await tester.pumpAndSettle();
 
+    expect(find.text('Service Profile Required'), findsOneWidget);
+    expect(find.text('Create Service Profile'), findsOneWidget);
+    final priceField = _inputWithLabel('Your bid price');
+    final coverField = _inputWithLabel('Cover message (optional)');
+    expect(tester.widget<TextField>(priceField).enabled, isFalse);
+    expect(tester.widget<TextField>(coverField).enabled, isFalse);
+    final preset = find.widgetWithText(ChoiceChip, '₦1,525');
+    expect(tester.widget<ChoiceChip>(preset).onSelected, isNull);
+    final bidButton = find.widgetWithText(FilledButton, 'Submit Bid');
+    expect(tester.widget<FilledButton>(bidButton).onPressed, isNull);
+    await tester.tap(find.byTooltip('Close').last);
+    await tester.pumpAndSettle();
+
+    bidEligible = true;
+    await tester.tap(find.text('Apply for This Job'));
+    await tester.pumpAndSettle();
+    expect(find.text('Service Profile Required'), findsNothing);
+    await tester.ensureVisible(preset);
+    await tester.tap(preset);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(preset).selected, isTrue);
+    expect(tester.widget<TextField>(priceField).controller?.text, '1525');
+
     await tester.tap(find.text('Select your approved service'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Home cleaning').last);
     await tester.pumpAndSettle();
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Your bid price'),
-      '1750.50',
-    );
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Cover message (optional)'),
-      'Available Monday.',
-    );
+    await tester.enterText(priceField, '1750.50');
+    await tester.enterText(coverField, 'Available Monday.');
+    await tester.pump();
+    expect(find.text('17 / 300'), findsOneWidget);
+    tester.view.physicalSize = const Size(320, 540);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 245);
+    await tester.pumpAndSettle();
+    expect(find.text('Submit Bid').hitTestable(), findsOneWidget);
+    tester.view.resetViewInsets();
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Submit Bid'));
     await tester.tap(find.text('Submit Bid'));
     await tester.pumpAndSettle();
@@ -655,6 +708,41 @@ void main() {
     expect(find.text('samdav'), findsOneWidget);
     expect(find.text('sam@example.com'), findsOneWidget);
     expect(find.text('1 Active'), findsOneWidget);
+    final pointsEntry = find.text('DGE Points');
+    expect(pointsEntry.hitTestable(), findsOneWidget);
+    expect(
+      tester.getCenter(pointsEntry).dy,
+      greaterThan(tester.getCenter(find.text('Escrow')).dy),
+    );
+    expect(
+      tester.getCenter(pointsEntry).dy,
+      lessThan(tester.getCenter(find.text('Negotiations')).dy),
+    );
+    await tester.tap(pointsEntry);
+    await tester.pumpAndSettle();
+    expect(find.text('TOTAL DGE POINTS'), findsOneWidget);
+    await tester.tap(find.byTooltip('Fair-use policy'));
+    await tester.pumpAndSettle();
+    expect(find.text('DGE Points Fair-Use Policy'), findsOneWidget);
+    expect(find.text('Driving & Logistics'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('+10'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(find.text('Confirm Purchase'), findsOneWidget);
+    expect(pointsPurchase, isNull);
+    await tester.tap(find.text('Buy with Wallet'));
+    await tester.pumpAndSettle();
+    expect(pointsPurchase?.data, {'points': 10});
+    expect(find.text('Completed Ride Trip #5b0a'), findsOneWidget);
+    expect(find.text('−2 PTS'), findsOneWidget);
+    expect(find.text('+10 PTS'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 4));
+
     await tester.tap(find.text('Escrow'));
     await tester.pumpAndSettle();
     expect(find.text('TOTAL HELD IN ESCROW'), findsOneWidget);
@@ -834,4 +922,79 @@ void main() {
     expect(find.text('Unable to Sign In'), findsOneWidget);
     expect(find.text('Enter your login and password.'), findsOneWidget);
   });
+
+  testWidgets(
+    'signature input keeps its label and decorates focus and errors',
+    (tester) async {
+      final form = GlobalKey<FormState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Form(
+              key: form,
+              child: Column(
+                children: [
+                  DgeInput(
+                    label: 'Bid amount',
+                    currency: true,
+                    validator: (value) => value == '100' ? null : 'Enter 100.',
+                  ),
+                  const SizedBox(height: 20),
+                  const DgeInput(
+                    label: 'Cover note',
+                    maxLines: 3,
+                    maxLength: 300,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      Finder surface(String label) => find.descendant(
+        of: find.widgetWithText(DgeInput, label),
+        matching: find.byType(AnimatedContainer),
+      );
+      BoxDecoration decoration(String label) =>
+          tester.widget<AnimatedContainer>(surface(label)).decoration!
+              as BoxDecoration;
+      final amount = surface('Bid amount');
+      expect(tester.getSize(amount).height, 52);
+      expect(decoration('Bid amount').color, const Color(0xFFF8F7F4));
+      expect(decoration('Bid amount').borderRadius, BorderRadius.circular(14));
+      expect(
+        decoration('Bid amount').border,
+        Border.all(color: const Color(0xFFE8E4DC)),
+      );
+      await tester.tap(_inputWithLabel('Bid amount'));
+      await tester.pumpAndSettle();
+      expect(find.text('Bid amount'), findsOneWidget);
+      expect(find.text('₦'), findsOneWidget);
+      expect(decoration('Bid amount').color, Colors.white);
+      expect(
+        decoration('Bid amount').border,
+        Border.all(color: const Color(0xFFB88A1E), width: 1.5),
+      );
+      expect(decoration('Bid amount').boxShadow?.single.spreadRadius, 4);
+      expect(form.currentState!.validate(), isFalse);
+      await tester.pumpAndSettle();
+      expect(decoration('Bid amount').color, const Color(0xFFFEF2F2));
+      expect(find.text('Enter 100.'), findsOneWidget);
+      await tester.enterText(_inputWithLabel('Bid amount'), '100');
+      expect(form.currentState!.validate(), isTrue);
+      await tester.enterText(_inputWithLabel('Cover note'), 'Ready');
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .getRect(surface('Cover note'))
+            .contains(tester.getCenter(find.text('5 / 300'))),
+        isTrue,
+      );
+    },
+  );
 }
+
+Finder _inputWithLabel(String label) => find.descendant(
+  of: find.widgetWithText(DgeInput, label),
+  matching: find.byType(TextField),
+);

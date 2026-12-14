@@ -352,6 +352,13 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
         WorkspaceForm(
           title: 'Counteroffer',
           fields: const ['Proposed price', 'Message (optional)'],
+          currencyFields: const {'Proposed price'},
+          messageFields: const {'Message (optional)'},
+          validators: {
+            'Proposed price': (value) => workspaceCents(value ?? '') == null
+                ? 'Enter a valid price.'
+                : null,
+          },
           button: 'Send Counteroffer',
           submit: (values) async {
             final cents = workspaceCents(values['Proposed price']!);

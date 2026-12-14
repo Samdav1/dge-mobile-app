@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../core/widgets/dge_input.dart';
 import '../../../../core/widgets/dge_bottom_sheet.dart';
 import '../../../../core/widgets/button_loading_label.dart';
 import '../../../../core/widgets/dge_app_bar.dart';
@@ -612,65 +613,16 @@ class _AuthField extends StatelessWidget {
   final TextCapitalization textCapitalization;
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final light = theme.brightness == Brightness.light;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: theme.textTheme.labelMedium?.copyWith(color: colors.onSurface),
-        ),
-        const SizedBox(height: 5),
-        ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 42),
-          child: TextField(
-            controller: controller,
-            obscureText: obscureText,
-            keyboardType: keyboardType,
-            textCapitalization: textCapitalization,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: light ? Colors.black : Colors.white,
-            ),
-            decoration: InputDecoration(
-              hintText: hint,
-              hintStyle: theme.textTheme.bodyMedium?.copyWith(
-                color: light
-                    ? const Color(0xFF646464)
-                    : const Color(0xFFD0D0D0),
-              ),
-              prefixIcon: prefix,
-              suffixIcon: suffix,
-              filled: true,
-              fillColor: light
-                  ? const Color(0xFFF8F7F4)
-                  : const Color(0xFF121212),
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 13,
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(
-                  color: light ? dgeGold : colors.outlineVariant,
-                ),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(
-                  color: light ? dgeGold : colors.primary,
-                  width: 1.5,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
+  Widget build(BuildContext context) => DgeInput(
+    label: label,
+    hint: hint,
+    controller: controller,
+    obscureText: obscureText,
+    keyboardType: keyboardType,
+    textCapitalization: textCapitalization,
+    prefixIcon: prefix,
+    suffixIcon: suffix,
+  );
 }
 
 class _TermsCheckbox extends StatelessWidget {

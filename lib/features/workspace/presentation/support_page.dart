@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show FutureProviderFamily;
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/widgets/dge_input.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../../../core/widgets/dge_app_bar.dart';
 import '../data/workspace_api.dart';
@@ -318,40 +319,40 @@ class _CreateTicketDrawerState extends ConsumerState<_CreateTicketDrawer> {
       closeEnabled: !_sending,
       children: [
         const SizedBox(height: 8),
-        _TicketField(
-          label: 'Category',
-          child: DropdownButtonFormField<String>(
-            isExpanded: true,
-            decoration: settingsField(context, 'Select a category'),
-            items: [
-              for (final category in _categories)
-                DropdownMenuItem(
-                  value: category,
-                  child: Text(category, overflow: TextOverflow.ellipsis),
-                ),
-            ],
-            onChanged: _sending ? null : (value) => _category = value,
+        DropdownButtonFormField<String>(
+          isExpanded: true,
+          decoration: dgeSelectDecoration(
+            context,
+            label: 'Category',
+            hint: 'Select a category',
           ),
+          items: [
+            for (final category in _categories)
+              DropdownMenuItem(
+                value: category,
+                child: Text(category, overflow: TextOverflow.ellipsis),
+              ),
+          ],
+          onChanged: _sending ? null : (value) => _category = value,
         ),
-        _TicketField(
+        const SizedBox(height: 12),
+        DgeInput(
           label: 'Subject',
-          child: TextField(
-            controller: _subject,
-            enabled: !_sending,
-            textCapitalization: TextCapitalization.sentences,
-            decoration: settingsField(context, 'Summarize the issue'),
-          ),
+          hint: 'Summarize the issue',
+          controller: _subject,
+          enabled: !_sending,
+          textCapitalization: TextCapitalization.sentences,
         ),
-        _TicketField(
+        const SizedBox(height: 12),
+        DgeInput(
           label: 'Description',
-          child: TextField(
-            controller: _description,
-            enabled: !_sending,
-            maxLines: 4,
-            textCapitalization: TextCapitalization.sentences,
-            decoration: settingsField(context, 'Tell us what happened'),
-          ),
+          hint: 'Tell us what happened',
+          controller: _description,
+          enabled: !_sending,
+          maxLines: 4,
+          textCapitalization: TextCapitalization.sentences,
         ),
+        const SizedBox(height: 12),
         if (_error case final error?)
           Semantics(
             liveRegion: true,
@@ -369,26 +370,6 @@ class _CreateTicketDrawerState extends ConsumerState<_CreateTicketDrawer> {
             icon: Icons.arrow_forward_rounded,
           ),
         ),
-      ],
-    ),
-  );
-}
-
-class _TicketField extends StatelessWidget {
-  const _TicketField({required this.label, required this.child});
-
-  final String label;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 5,
-      children: [
-        Text(label, style: Theme.of(context).textTheme.labelMedium),
-        child,
       ],
     ),
   );

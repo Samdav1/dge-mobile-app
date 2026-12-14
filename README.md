@@ -256,21 +256,32 @@ public job board.
 Use restricted Google Maps Platform keys for each mobile app and environment.
 
 - Pass the mobile Maps SDK key in `DGE_GOOGLE_MAPS_KEY` via
-  `--dart-define-from-file`. Android uses it in the manifest. On iOS, also set
-  `DGE_GOOGLE_MAPS_KEY` in the local, ignored
-  `ios/Flutter/GoogleMaps.local.xcconfig` or the corresponding Xcode build setting.
+  `--dart-define-from-file`. Android uses it in the manifest and iOS uses it
+  when the app starts. Existing iOS Xcode key settings are also accepted.
 - Pass a separate restricted mobile web service key in `DGE_GOOGLE_RIDES_KEY`
-  for Places API (New), Geocoding API v4, and Routes API. On Android, pass the
-  signing certificate's SHA-1 in `DGE_GOOGLE_ANDROID_SHA1` and restrict the key
-  to the matching package and fingerprint. On iOS, restrict the key to the app's
-  bundle ID. Verify that web service requests with mismatched identifiers are
+  for Places API (New), Geocoding API v4, and Routes API. Android reads the
+  installed signing certificate's SHA-1. Restrict the key to the matching
+  application ID and fingerprint. On iOS, restrict the key to the app's bundle
+  ID. Verify that web service requests with mismatched identifiers are
   rejected before using the key. Use an authenticated server proxy if an API
   does not enforce mobile application restrictions.
 - A build without the Google SDK key can use `DGE_MAP_TILE_URL` and
   `DGE_MAP_ATTRIBUTION` for pin selection. Set `DGE_MAP_DARK_TILE_URL` if the
   same provider offers a dark template. GPS pickup works independently of
-  address lookup. Google autocomplete requires the configured mobile SDK
-  and web service keys.
+  address lookup. Autocomplete and route lookup use the mobile web service key.
+
+### Inbox and Rides voice calls
+
+Voice calls use the authenticated `/chat/ws` connection and the backend's
+`/calls/calls/agora/token` endpoint. Configure `AGORA_APP_ID` and
+`AGORA_APP_CERTIFICATE` on the backend. The certificate stays on the server.
+Deploy the call signaling changes in the backend before testing a call from a
+new ride conversation. To verify two-way audio, sign in to two Android or iOS
+devices, open a shared Inbox conversation or assigned ride, and answer the call
+while both apps are open. Microphone permission is requested when starting or
+answering a call. Incoming calls are presented while the signed-in app is open.
+
+### Live ride updates
 
 The Rides screen also connects to the frontend's authenticated
 `/chat/ws` endpoint and joins `driving_global`. It converts the configured

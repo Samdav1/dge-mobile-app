@@ -28,6 +28,7 @@ class AccountPage extends ConsumerWidget {
     required this.onBookRide,
     required this.onNotifications,
     required this.onEscrow,
+    required this.onPoints,
     super.key,
   });
 
@@ -36,6 +37,7 @@ class AccountPage extends ConsumerWidget {
   final VoidCallback onBookRide;
   final VoidCallback onNotifications;
   final VoidCallback onEscrow;
+  final VoidCallback onPoints;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -98,6 +100,14 @@ class AccountPage extends ConsumerWidget {
                               : const Color(0xFF76570D),
                         )
                       : null,
+                ),
+                Divider(height: 1, thickness: 1, indent: 60, color: divider),
+                _AccountMenuItem(
+                  icon: Icons.toll_outlined,
+                  title: 'DGE Points',
+                  subtitle: 'Balance, purchases & history',
+                  onTap: onPoints,
+                  highlighted: true,
                 ),
                 Divider(height: 1, thickness: 1, indent: 60, color: divider),
                 _AccountMenuItem(

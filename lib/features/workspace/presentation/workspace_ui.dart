@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../app/theme/app_theme.dart';
+import '../../../core/widgets/dge_input.dart';
 import '../../../core/widgets/dge_bottom_sheet.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../../../core/widgets/dge_app_bar.dart';
@@ -166,6 +167,9 @@ class WorkspaceForm extends StatefulWidget {
     this.button = 'Save',
     this.initial = const {},
     this.choices = const {},
+    this.currencyFields = const {},
+    this.messageFields = const {},
+    this.validators = const {},
     super.key,
   });
 
@@ -174,6 +178,9 @@ class WorkspaceForm extends StatefulWidget {
   final String button;
   final Map<String, String> initial;
   final Map<String, List<String>> choices;
+  final Set<String> currencyFields;
+  final Set<String> messageFields;
+  final Map<String, FormFieldValidator<String>> validators;
   final Future<void> Function(Map<String, String>) submit;
 
   @override
@@ -181,6 +188,7 @@ class WorkspaceForm extends StatefulWidget {
 }
 
 class _WorkspaceFormState extends State<WorkspaceForm> {
+  final _form = GlobalKey<FormState>();
   late final Map<String, TextEditingController> _controllers = {
     for (final key in widget.fields)
       key: TextEditingController(text: widget.initial[key]),
@@ -197,7 +205,7 @@ class _WorkspaceFormState extends State<WorkspaceForm> {
   }
 
   Future<void> _save() async {
-    if (_busy) return;
+    if (_busy || !_form.currentState!.validate()) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -218,48 +226,59 @@ class _WorkspaceFormState extends State<WorkspaceForm> {
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: !_busy,
-    child: WorkspaceDrawer(
-      title: widget.title,
-      children: [
-        for (final entry in _controllers.entries)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: widget.choices.containsKey(entry.key)
-                ? DropdownButtonFormField<String>(
-                    initialValue: entry.value.text,
-                    decoration: InputDecoration(labelText: entry.key),
-                    items: [
-                      for (final value in {
-                        ...widget.choices[entry.key]!,
-                        widget.initial[entry.key] ?? '',
-                      })
-                        DropdownMenuItem(
-                          value: value,
-                          child: Text(
-                            value.isEmpty
-                                ? 'Select an option'
-                                : workspaceStatus(value),
+    child: Form(
+      key: _form,
+      child: WorkspaceDrawer(
+        title: widget.title,
+        children: [
+          for (final entry in _controllers.entries)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: widget.choices.containsKey(entry.key)
+                  ? DropdownButtonFormField<String>(
+                      initialValue: entry.value.text,
+                      decoration: dgeSelectDecoration(
+                        context,
+                        label: entry.key,
+                      ),
+                      items: [
+                        for (final value in {
+                          ...widget.choices[entry.key]!,
+                          widget.initial[entry.key] ?? '',
+                        })
+                          DropdownMenuItem(
+                            value: value,
+                            child: Text(
+                              value.isEmpty
+                                  ? 'Select an option'
+                                  : workspaceStatus(value),
+                            ),
                           ),
-                        ),
-                    ],
-                    onChanged: _busy
-                        ? null
-                        : (value) => entry.value.text = value ?? '',
-                  )
-                : TextField(
-                    controller: entry.value,
-                    enabled: !_busy,
-                    decoration: InputDecoration(labelText: entry.key),
-                  ),
+                      ],
+                      onChanged: _busy
+                          ? null
+                          : (value) => entry.value.text = value ?? '',
+                    )
+                  : DgeInput(
+                      label: entry.key,
+                      controller: entry.value,
+                      enabled: !_busy,
+                      currency: widget.currencyFields.contains(entry.key),
+                      validator: widget.validators[entry.key],
+                      maxLines: widget.messageFields.contains(entry.key)
+                          ? 3
+                          : 1,
+                    ),
+            ),
+          if (_error case final error?)
+            Semantics(liveRegion: true, child: Text(error)),
+          FilledButton(
+            style: goldLoadingStyle(loading: _busy),
+            onPressed: _busy ? null : _save,
+            child: ButtonLoadingLabel(loading: _busy, label: widget.button),
           ),
-        if (_error case final error?)
-          Semantics(liveRegion: true, child: Text(error)),
-        FilledButton(
-          style: goldLoadingStyle(loading: _busy),
-          onPressed: _busy ? null : _save,
-          child: ButtonLoadingLabel(loading: _busy, label: widget.button),
-        ),
-      ],
+        ],
+      ),
     ),
   );
 }

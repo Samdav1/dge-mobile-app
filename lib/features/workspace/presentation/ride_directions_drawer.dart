@@ -38,7 +38,7 @@ class RideDirectionsDrawer extends ConsumerStatefulWidget {
   });
 
   static bool get configured =>
-      googleRideMapEnabled || rideRoutingPath(_routePath) != null;
+      googleRideServicesConfigured || rideRoutingPath(_routePath) != null;
 
   final LatLng destination;
   final bool showCompletion;

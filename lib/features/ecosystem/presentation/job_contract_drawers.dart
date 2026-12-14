@@ -279,15 +279,14 @@ class _EscrowBalanceBanner extends StatelessWidget {
         border: Border.all(color: dgeGold.withValues(alpha: .32)),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 6,
+          spacing: 7,
           children: [
             Row(
               spacing: 6,
               children: [
-                const Icon(Icons.shield_outlined, color: dgeGold, size: 16),
                 Expanded(
                   child: Text(
                     'TOTAL HELD IN ESCROW',
@@ -338,7 +337,10 @@ class _EscrowBalanceBanner extends StatelessWidget {
               ),
             Text(
               'Protected by DGE Smart Escrow',
-              style: text.bodySmall?.copyWith(color: const Color(0xFFD3CDC1)),
+              style: text.bodySmall?.copyWith(
+                color: const Color(0xFFD3CDC1),
+                fontSize: 11,
+              ),
             ),
           ],
         ),

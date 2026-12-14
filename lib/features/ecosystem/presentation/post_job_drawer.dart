@@ -5,6 +5,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/widgets/dge_input.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../../../core/widgets/dge_app_bar.dart';
 import '../../../core/widgets/dge_drawer_handle.dart';
@@ -286,7 +287,10 @@ class _PostJobDrawerState extends ConsumerState<PostJobDrawer> {
                           _location(),
                           _budget(),
                           DropdownButtonFormField<String>(
-                            decoration: _decoration('Payment Method *'),
+                            decoration: dgeSelectDecoration(
+                              context,
+                              label: 'Payment Method *',
+                            ),
                             initialValue: _payment,
                             isExpanded: true,
                             items: const [
@@ -435,7 +439,7 @@ class _PostJobDrawerState extends ConsumerState<PostJobDrawer> {
     initialValue: selected,
     isExpanded: true,
     menuMaxHeight: 330,
-    decoration: _decoration(label).copyWith(fillColor: Colors.white),
+    decoration: dgeSelectDecoration(context, label: label),
     items: [
       for (final value in values)
         DropdownMenuItem(
@@ -568,7 +572,10 @@ class _PostJobDrawerState extends ConsumerState<PostJobDrawer> {
     bool numeric = false,
     FormFieldValidator<String>? validator,
     ValueChanged<String>? onChanged,
-  }) => TextFormField(
+  }) => DgeInput(
+    label: label,
+    hint: hint,
+    currency: numeric,
     controller: controller,
     enabled: !_posting,
     maxLines: lines,
@@ -580,33 +587,9 @@ class _PostJobDrawerState extends ConsumerState<PostJobDrawer> {
         : lines > 1
         ? TextInputType.multiline
         : TextInputType.text,
-    decoration: _decoration(
-      label,
-      hint: hint,
-    ).copyWith(prefixText: numeric ? '₦ ' : null),
     validator: validator,
     onChanged: onChanged,
   );
-
-  InputDecoration _decoration(String label, {String? hint}) {
-    final border = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(12),
-      borderSide: BorderSide(
-        color: Theme.of(context).colorScheme.outlineVariant,
-      ),
-    );
-    return InputDecoration(
-      labelText: label,
-      hintText: hint,
-      filled: true,
-      fillColor: const Color(0xFFF8F7F4),
-      border: border,
-      enabledBorder: border,
-      focusedBorder: border.copyWith(
-        borderSide: const BorderSide(color: dgeGold),
-      ),
-    );
-  }
 }
 
 String? _required(String? value, String field) =>
