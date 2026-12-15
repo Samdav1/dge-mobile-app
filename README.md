@@ -244,17 +244,20 @@ public job board.
 - **Profile & Settings** supports profile edits, basic portfolio and driver
   details, KYC document submission, and uploads for portfolio media, vehicle
   photos and driver licenses.
-- **DGE Rides** opens outside the main tabs. Riders can use GPS for pickup,
-  select a Google place, or drop a pin. Drivers see assigned requests, and
-  mapped trips show the driver's last reported position and a road route when
-  routing is configured. Drivers can also open Google Maps to navigate to the
-  next stop. Trip History lists rider and driver trips and supports rider
-  reviews of completed rides.
+- **DGE Rides** opens outside the main tabs. Both address fields suggest places
+  while the rider types. Riders can preview and confirm their GPS pickup or drop
+  a pin. Active rides show the driver marker, elapsed time, and road progress
+  when a route is available. Completion and cancellation display a summary.
+  Drivers can also open Google Maps to navigate to the next stop. Trip History
+  lists rider and driver trips and supports rider reviews of completed rides.
 
 ### Google Maps for DGE Rides
 
 Use restricted Google Maps Platform keys for each mobile app and environment.
 
+- Android `devDebug` builds read the ignored `config/maps.dev.local.json`
+  automatically. Explicit Dart defines take precedence. Rebuild the app after
+  changing the file.
 - Pass the mobile Maps SDK key in `DGE_GOOGLE_MAPS_KEY` via
   `--dart-define-from-file`. Android uses it in the manifest and iOS uses it
   when the app starts. Existing iOS Xcode key settings are also accepted.
@@ -268,7 +271,11 @@ Use restricted Google Maps Platform keys for each mobile app and environment.
 - A build without the Google SDK key can use `DGE_MAP_TILE_URL` and
   `DGE_MAP_ATTRIBUTION` for pin selection. Set `DGE_MAP_DARK_TILE_URL` if the
   same provider offers a dark template. GPS pickup works independently of
-  address lookup. Autocomplete and route lookup use the mobile web service key.
+  address lookup. Google autocomplete and route lookup use the mobile web
+  service key. Without it, Android and iOS can look up addresses as the rider
+  types using the device's location service. Include the city for more precise
+  results. Street tiles and road directions still depend on the configured map
+  providers.
 
 ### Inbox and Rides voice calls
 

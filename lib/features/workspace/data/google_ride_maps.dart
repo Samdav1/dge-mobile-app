@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
@@ -15,38 +16,50 @@ typedef RidePlace = ({LatLng point, String label});
 typedef RidePrediction = ({String id, String label});
 
 const _mapKey = String.fromEnvironment('DGE_GOOGLE_MAPS_KEY');
-const _webKey = String.fromEnvironment('DGE_GOOGLE_RIDES_KEY');
+const _compiledRidesKey = String.fromEnvironment('DGE_GOOGLE_RIDES_KEY');
 const _mobileChannel = MethodChannel('dge.app/mobile');
 final String _androidSha = const String.fromEnvironment(
   'DGE_GOOGLE_ANDROID_SHA1',
 ).replaceAll(':', '').toUpperCase();
 final _sha1Format = RegExp(r'^[0-9A-F]{40}$');
 bool _iosMapsReady = false;
+bool? _androidMapsReady;
+String _webKey = _compiledRidesKey;
 
 Future<void> initializeGoogleRideMaps() async {
-  if (kIsWeb ||
-      defaultTargetPlatform != TargetPlatform.iOS ||
-      _mapKey.isEmpty) {
-    return;
-  }
+  if (kIsWeb) return;
+  _androidMapsReady = null;
+  _iosMapsReady = false;
+  _webKey = _compiledRidesKey;
   try {
-    _iosMapsReady =
-        await _mobileChannel.invokeMethod<bool>(
-          'initializeGoogleMaps',
-          _mapKey,
-        ) ??
-        false;
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      final config = await _mobileChannel.invokeMapMethod<String, Object?>(
+        'androidMapsConfiguration',
+      );
+      _androidMapsReady = config?['mapEnabled'] == true;
+      final localKey = config?['ridesKey'];
+      if (_webKey.isEmpty && localKey is String) {
+        _webKey = localKey.trim();
+      }
+    } else if (defaultTargetPlatform == TargetPlatform.iOS) {
+      _iosMapsReady =
+          await _mobileChannel.invokeMethod<bool>(
+            'initializeGoogleMaps',
+            _mapKey,
+          ) ??
+          false;
+    }
   } on PlatformException {
-    _iosMapsReady = false;
+    // Keep the configured Dart values when the platform bridge is unavailable.
   } on MissingPluginException {
-    _iosMapsReady = false;
+    // Platform channels may be absent in isolated tests.
   }
 }
 
 bool get googleRideMapEnabled =>
     !kIsWeb &&
-    _mapKey.isNotEmpty &&
-    (defaultTargetPlatform == TargetPlatform.android ||
+    ((defaultTargetPlatform == TargetPlatform.android &&
+            (_androidMapsReady ?? _mapKey.isNotEmpty)) ||
         (defaultTargetPlatform == TargetPlatform.iOS && _iosMapsReady));
 
 bool get googleRideServicesConfigured =>
@@ -70,10 +83,7 @@ final ridePlacesProvider = Provider<GoogleRideMaps?>((ref) {
 
 String ridePlaceSession() {
   final random = Random.secure();
-  return List.generate(
-    24,
-    (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
-  ).join();
+  return base64Url.encode(List.generate(24, (_) => random.nextInt(256)));
 }
 
 class GoogleRideMaps {

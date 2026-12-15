@@ -37,6 +37,18 @@ Future<DriverPosition?> readAssignedDriverPosition(
       !tracksAssignedDriver(trip['status'])) {
     return null;
   }
+  if (trip['driver_location'] case {
+    'lat': final num latitude,
+    'lng': final num longitude,
+    'updated_at': final String stamp,
+  }) {
+    final point = readCoordinates(latitude, longitude);
+    final updatedAt = DateTime.tryParse(stamp);
+    if (point != null && updatedAt != null) {
+      return (point: point, updatedAt: updatedAt);
+    }
+  }
+  if (trip.containsKey('driver_location')) return null;
   final rows = await api.list(
     'location/locations/user/${Uri.encodeComponent(id)}',
   );

@@ -38,12 +38,14 @@ class DriverLocationControl extends ConsumerStatefulWidget {
     required this.trip,
     required this.viewerId,
     required this.refreshing,
+    this.onPosition,
     super.key,
   });
 
   final WorkspaceRow trip;
   final String? viewerId;
   final bool refreshing;
+  final ValueChanged<DriverPosition?>? onPosition;
 
   @override
   ConsumerState<DriverLocationControl> createState() =>
@@ -107,6 +109,7 @@ class _DriverLocationControlState extends ConsumerState<DriverLocationControl>
         _feedback =
             'Location sharing stopped when the app went into the background.';
       });
+      widget.onPosition?.call(null);
     }
   }
 
@@ -138,11 +141,22 @@ class _DriverLocationControlState extends ConsumerState<DriverLocationControl>
           _cancel();
           _feedback = 'GPS updates stopped. Start sharing again to retry.';
         });
+        widget.onPosition?.call(null);
       }
 
       _positions = stream.listen(
         (position) {
-          if (_valid(generation, api)) _latest = position;
+          if (!_valid(generation, api)) return;
+          _latest = position;
+          final point = readCoordinates(position.latitude, position.longitude);
+          if (point != null &&
+              position.accuracy >= 0 &&
+              position.accuracy <= 70) {
+            widget.onPosition?.call((
+              point: point,
+              updatedAt: position.timestamp,
+            ));
+          }
         },
         onError: (Object _) => stopped(),
         onDone: stopped,
@@ -241,6 +255,7 @@ class _DriverLocationControlState extends ConsumerState<DriverLocationControl>
                     _cancel();
                     _feedback = 'Location sharing is off.';
                   });
+                  widget.onPosition?.call(null);
                 }
               },
       ),

@@ -2,7 +2,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show FutureProviderFamily;
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/widgets/dge_app_bar.dart';
 import '../data/workspace_api.dart';
+import 'ride_ui.dart';
 import 'workspace_ui.dart';
 
 enum _TripRole { rider, driver }
@@ -18,22 +20,46 @@ final FutureProviderFamily<List<WorkspaceRow>, _TripRole> _history =
           : api.list('drivers/trips/my/rider');
     }, retry: (_, _) => null);
 
-String _fare(WorkspaceRow trip) {
+({num amount, String label})? _fare(WorkspaceRow trip) {
   for (final (key, label) in [
     ('final_fare', 'Final fare'),
     ('negotiated_fare', 'Agreed fare'),
     ('estimated_fare', 'Estimated fare'),
   ]) {
     if (trip[key] case final num amount when amount.isFinite && amount >= 0) {
-      return '$label · ₦${amount.toStringAsFixed(2)}';
+      return (amount: amount, label: label);
     }
   }
-  return 'Fare unavailable';
+  return null;
 }
 
-String _route(WorkspaceRow trip) =>
-    '${field(trip, 'pickup_address') ?? 'Pickup'} → '
-    '${field(trip, 'dropoff_address') ?? 'Destination'}';
+String _tripAddress(WorkspaceRow trip, String fieldName, String fallback) {
+  final address = field(trip, fieldName)?.trim();
+  return address == null || address.isEmpty ? fallback : address;
+}
+
+final _postalCode = RegExp(r'\b[0-9]{6}\b');
+
+String _shortAddress(String address) {
+  final parts = <String>[];
+  for (final raw in address.split(',')) {
+    final part = raw.replaceAll(_postalCode, '').trim();
+    if (part.isEmpty ||
+        part.toLowerCase() == 'nigeria' ||
+        (parts.isNotEmpty && parts.last.toLowerCase() == part.toLowerCase())) {
+      continue;
+    }
+    parts.add(part);
+  }
+  return parts.isEmpty ? address : parts.join(', ');
+}
+
+String _tripDate(BuildContext context, WorkspaceRow trip) {
+  final date = DateTime.tryParse(field(trip, 'requested_at') ?? '');
+  return date == null
+      ? 'Date unavailable'
+      : MaterialLocalizations.of(context).formatMediumDate(date.toLocal());
+}
 
 class RideHistory extends ConsumerStatefulWidget {
   const RideHistory({super.key});
@@ -53,19 +79,29 @@ class _RideHistoryState extends ConsumerState<RideHistory> {
         id != null &&
         field(trip, 'status') == 'completed' &&
         !_reviewed.contains(id);
-    final result = await workspaceDrawer<bool>(
+    final fare = _fare(trip);
+    final result = await showRideDrawer<bool>(
       context,
-      WorkspaceDrawer(
-        title: 'Trip Details',
+      RideDrawer(
+        title: 'Trip Receipt',
+        subtitle: _tripDate(context, trip),
         children: [
-          ListTile(
-            leading: const Icon(Icons.route_outlined),
-            title: Text(_route(trip)),
-            subtitle: Text(workspaceStatus(field(trip, 'status'))),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: _TripStatusChip(field(trip, 'status')),
+          ),
+          const SizedBox(height: 12),
+          RideRouteSummary(
+            pickup: _tripAddress(trip, 'pickup_address', 'Pickup'),
+            destination: _tripAddress(trip, 'dropoff_address', 'Destination'),
           ),
           ListTile(
+            contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.payments_outlined),
-            title: Text(_fare(trip)),
+            title: Text(
+              fare == null ? 'Fare unavailable' : rideMoney(fare.amount),
+            ),
+            subtitle: fare == null ? null : Text(fare.label),
           ),
           if (field(
                 trip,
@@ -123,62 +159,264 @@ class _RideHistoryState extends ConsumerState<RideHistory> {
   @override
   Widget build(BuildContext context) {
     final provider = _history(_role);
-    final localizations = MaterialLocalizations.of(context);
-    return WorkspaceDrawer(
+    final theme = Theme.of(context);
+    final background = theme.brightness == Brightness.dark
+        ? rideNeutral(context)
+        : const Color(0xFFEFECE6);
+    final trips = ref.watch(provider);
+    return RideDrawer(
       title: 'Trip History',
-      children: [
-        Wrap(
-          spacing: 8,
+      headerActions: [
+        IconButton(
+          tooltip: 'Refresh trip history',
+          icon: const Icon(Icons.refresh),
+          onPressed: trips.isLoading ? null : () => ref.invalidate(provider),
+        ),
+      ],
+      headerContent: Container(
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
           children: [
             for (final role in _TripRole.values)
-              ChoiceChip(
-                label: Text(role == _TripRole.rider ? 'As Rider' : 'As Driver'),
-                selected: _role == role,
-                onSelected: (_) => setState(() => _role = role),
+              Expanded(
+                child: Semantics(
+                  selected: _role == role,
+                  child: TextButton(
+                    style: TextButton.styleFrom(
+                      backgroundColor: _role == role
+                          ? dgeGold
+                          : Colors.transparent,
+                      foregroundColor: _role == role
+                          ? Colors.white
+                          : theme.colorScheme.onSurface,
+                      minimumSize: const Size(0, 44),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 8,
+                      ),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                    ),
+                    onPressed: () => setState(() => _role = role),
+                    child: Text(
+                      role == _TripRole.rider ? 'As Rider' : 'As Driver',
+                    ),
+                  ),
+                ),
               ),
-            IconButton(
-              tooltip: 'Refresh trip history',
-              icon: const Icon(Icons.refresh),
-              onPressed: () => ref.invalidate(provider),
+          ],
+        ),
+      ),
+      children: trips.when(
+        loading: () => [const LinearProgressIndicator(minHeight: 2)],
+        error: (error, _) => [
+          WorkspaceError(error, () => ref.invalidate(provider)),
+        ],
+        data: (rows) => rows.isEmpty
+            ? [const ListTile(title: Text('No trips for this role yet.'))]
+            : [
+                for (final trip in rows)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 9),
+                    child: _TripHistoryCard(
+                      trip: trip,
+                      onTap: () => _details(trip, _role),
+                    ),
+                  ),
+              ],
+      ),
+    );
+  }
+}
+
+class _TripHistoryCard extends StatelessWidget {
+  const _TripHistoryCard({required this.trip, required this.onTap});
+
+  final WorkspaceRow trip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final fare = _fare(trip);
+    final outline = dark ? scheme.outlineVariant : const Color(0xFFECE8E1);
+    return Material(
+      color: dark ? rideNeutral(context) : const Color(0xFFF8F7F4),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: outline),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                spacing: 8,
+                children: [
+                  Expanded(
+                    child: Wrap(
+                      spacing: 7,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          _tripDate(context, trip),
+                          style: theme.textTheme.labelMedium,
+                        ),
+                        _TripStatusChip(field(trip, 'status')),
+                      ],
+                    ),
+                  ),
+                  if (fare != null)
+                    Semantics(
+                      label: '${fare.label} ${rideMoney(fare.amount)}',
+                      excludeSemantics: true,
+                      child: Text(
+                        rideMoney(fare.amount)
+                            .replaceFirst(RegExp(r'\.00$'), ''),
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 15,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              Divider(height: 17, color: outline),
+              Row(
+                spacing: 8,
+                children: [
+                  Expanded(
+                    child: Column(
+                      children: [
+                        _stop(
+                          _shortAddress(
+                            _tripAddress(trip, 'pickup_address', 'Pickup'),
+                          ),
+                          dgeGold,
+                        ),
+                        Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Padding(
+                            padding: const EdgeInsetsDirectional.only(
+                              start: 2.5,
+                            ),
+                            child: Column(
+                              children: [
+                                for (var i = 0; i < 2; i++)
+                                  Container(
+                                    width: 1,
+                                    height: 2,
+                                    margin: const EdgeInsets.symmetric(
+                                      vertical: 1,
+                                    ),
+                                    color: scheme.outline,
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        _stop(
+                          _shortAddress(
+                            _tripAddress(
+                              trip,
+                              'dropoff_address',
+                              'Destination',
+                            ),
+                          ),
+                          scheme.onSurface,
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    Icons.chevron_right,
+                    size: 19,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _stop(String address, Color color) => Row(
+    spacing: 9,
+    children: [
+      SizedBox.square(
+        dimension: 6,
+        child: DecoratedBox(
+          decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+        ),
+      ),
+      Expanded(
+        child: Text(address, maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+    ],
+  );
+}
+
+class _TripStatusChip extends StatelessWidget {
+  const _TripStatusChip(this.status);
+
+  final String? status;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final (label, background, ink) = switch (status) {
+      'completed' => (
+        'Completed',
+        dark ? const Color(0xFF123629) : const Color(0xFFECFDF5),
+        dark ? const Color(0xFF83E0B9) : const Color(0xFF047857),
+      ),
+      'canceled' || 'cancelled' => (
+        'Cancelled',
+        dark ? const Color(0xFF47201E) : const Color(0xFFFEF2F2),
+        dark ? const Color(0xFFFFB4A9) : const Color(0xFFB42318),
+      ),
+      _ => (
+        workspaceStatus(status),
+        scheme.surfaceContainerHighest,
+        scheme.onSurfaceVariant,
+      ),
+    };
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        color: background,
+        shape: const StadiumBorder(),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 4,
+          children: [
+            Icon(Icons.circle, size: 5, color: ink),
+            Text(
+              label,
+              style: theme.textTheme.labelSmall?.copyWith(color: ink),
             ),
           ],
         ),
-        ref
-            .watch(provider)
-            .when(
-              loading: () => const LinearProgressIndicator(),
-              error: (error, _) =>
-                  WorkspaceError(error, () => ref.invalidate(provider)),
-              data: (trips) {
-                if (trips.isEmpty) {
-                  return const ListTile(
-                    title: Text('No trips for this role yet.'),
-                  );
-                }
-                return Column(
-                  children: [
-                    for (final trip in trips)
-                      ListTile(
-                        leading: const Icon(Icons.local_taxi_outlined),
-                        title: Text(_route(trip)),
-                        subtitle: Text(
-                          [
-                            workspaceStatus(field(trip, 'status')),
-                            if (DateTime.tryParse(
-                                  field(trip, 'requested_at') ?? '',
-                                )
-                                case final date?)
-                              localizations.formatMediumDate(date.toLocal()),
-                          ].join(' · '),
-                        ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () => _details(trip, _role),
-                      ),
-                  ],
-                );
-              },
-            ),
-      ],
+      ),
     );
   }
 }

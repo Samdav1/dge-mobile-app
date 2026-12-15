@@ -7,6 +7,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/widgets/dge_app_bar.dart';
+import '../data/ride_directions.dart';
 import '../data/workspace_api.dart';
 import '../data/ride_tracking.dart';
 import '../data/ride_socket.dart';
@@ -45,7 +46,7 @@ _activeTrip =
         }
       }
       if (ref.mounted && trip != null) {
-        final timer = Timer(const Duration(seconds: 12), ref.invalidateSelf);
+        final timer = Timer(const Duration(seconds: 8), ref.invalidateSelf);
         ref.onDispose(timer.cancel);
       }
       return (trip: trip, user: user, driver: driver);
@@ -92,9 +93,86 @@ class _RidesPageState extends ConsumerState<RidesPage> {
   _live;
 
   bool _showDriverMode = false;
+  final _localDriver =
+      ValueNotifier<({String tripId, DriverPosition position})?>(null);
   RideSocketEvent? _counter;
   String? _counterSession;
   bool _acceptingCounter = false;
+
+  final _shownOutcomes = <(String, String)>{};
+  bool _detailsOpen = false;
+  bool _outcomeOpen = false;
+  WorkspaceRow? _pendingOutcome;
+  WorkspaceApi? _outcomeApi;
+
+  Future<void> _showTripDetails(String id) async {
+    if (_detailsOpen) return;
+    final api = ref.read(workspaceApiProvider);
+    _detailsOpen = true;
+    try {
+      final result = await showRideDrawer<WorkspaceRow>(
+        context,
+        _RideStageDrawer(tripId: id),
+      );
+      if (mounted && result != null) _queueOutcome(result, api);
+    } finally {
+      _detailsOpen = false;
+      if (mounted) unawaited(_showOutcome());
+    }
+  }
+
+  Future<void> _readOutcome(String id, WorkspaceApi api) async {
+    try {
+      final trip = await api.readOptional(
+        'drivers/trips/${Uri.encodeComponent(id)}',
+      );
+      if (mounted && trip != null) _queueOutcome(trip, api);
+    } on WorkspaceFailure {
+      // A ride can disappear after switching accounts or going offline.
+    }
+  }
+
+  void _queueOutcome(WorkspaceRow trip, WorkspaceApi api) {
+    final id = field(trip, 'id');
+    final status = field(trip, 'status');
+    if (!identical(api, ref.read(workspaceApiProvider)) ||
+        id == null ||
+        status == null ||
+        !const {
+          'accepted',
+          'completed',
+          'cancelled',
+          'canceled',
+        }.contains(status) ||
+        !_shownOutcomes.add((id, status))) {
+      return;
+    }
+    _pendingOutcome = trip;
+    _outcomeApi = api;
+    unawaited(_showOutcome());
+  }
+
+  Future<void> _showOutcome() async {
+    if (!mounted || _detailsOpen || _outcomeOpen) return;
+    final trip = _pendingOutcome;
+    if (trip == null) return;
+    _pendingOutcome = null;
+    if (!identical(_outcomeApi, ref.read(workspaceApiProvider))) return;
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    _outcomeOpen = true;
+    try {
+      await showRideDrawer<void>(context, _RideOutcomeDrawer(trip: trip));
+    } finally {
+      _outcomeOpen = false;
+      if (mounted) unawaited(_showOutcome());
+    }
+  }
+
+  @override
+  void dispose() {
+    _localDriver.dispose();
+    super.dispose();
+  }
 
   Future<void> _acceptCounter(RideSocketEvent offer) async {
     if (_acceptingCounter) return;
@@ -179,23 +257,37 @@ class _RidesPageState extends ConsumerState<RidesPage> {
   }
 
   Future<void> _reviewIncoming(WorkspaceRow request) async {
-    final result = await showRideDrawer<IncomingRideResult>(
-      context,
-      IncomingRideDrawer(request: request),
-    );
-    if (!mounted || result == null) return;
-    if (result != IncomingRideResult.countered &&
-        field(_incoming, 'id') == field(request, 'id')) {
-      setState(() => _incoming = null);
+    if (_detailsOpen) return;
+    final api = ref.read(workspaceApiProvider);
+    _detailsOpen = true;
+    try {
+      final result = await showRideDrawer<IncomingRideResult>(
+        context,
+        IncomingRideDrawer(request: request),
+      );
+      if (!mounted ||
+          result == null ||
+          !identical(api, ref.read(workspaceApiProvider))) {
+        return;
+      }
+      if (result != IncomingRideResult.countered &&
+          field(_incoming, 'id') == field(request, 'id')) {
+        setState(() => _incoming = null);
+      }
+      if (result == IncomingRideResult.declined) {
+        _queueOutcome({...request, 'status': 'cancelled'}, api);
+      } else {
+        final message = result == IncomingRideResult.accepted
+            ? 'Ride accepted. Head to the pickup.'
+            : 'Counteroffer sent.';
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
+      }
+      ref.invalidate(_activeTrip);
+    } finally {
+      _detailsOpen = false;
+      if (mounted) unawaited(_showOutcome());
     }
-    final message = switch (result) {
-      IncomingRideResult.accepted => 'Ride accepted. Head to the pickup.',
-      IncomingRideResult.declined => 'Ride declined.',
-      IncomingRideResult.countered => 'Counteroffer sent.',
-    };
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
-    ref.invalidate(_activeTrip);
   }
 
   void _onSocketEvent(RideSocketEvent event) {
@@ -264,6 +356,26 @@ class _RidesPageState extends ConsumerState<RidesPage> {
   Widget build(BuildContext context) {
     ref.listen(_rideSocket, (_, state) {
       if (state case AsyncData(:final value)) _onSocketEvent(value);
+    });
+    ref.listen(_activeTrip, (previous, next) {
+      if (next is! AsyncData) return;
+      final oldTrip = previous?.value?.trip;
+      final oldId = field(oldTrip, 'id');
+      final newTrip = next.value?.trip;
+      final api = ref.read(workspaceApiProvider);
+      if (oldId != null && oldId != field(newTrip, 'id')) {
+        unawaited(_readOutcome(oldId, api));
+      } else if (newTrip != null) {
+        final rider = field(newTrip, 'rider_id');
+        if (rider != null &&
+            next.value?.user == rider &&
+            field(oldTrip, 'status') == 'pending' &&
+            const {'active', 'en_route'}.contains(field(newTrip, 'status'))) {
+          _queueOutcome({...newTrip, 'status': 'accepted'}, api);
+        } else {
+          _queueOutcome(newTrip, api);
+        }
+      }
     });
     final activeTrip = ref.watch(_activeTrip);
     final showAppBar = activeTrip.value?.trip != null || !activeTrip.hasValue;
@@ -398,72 +510,100 @@ class _RidesPageState extends ConsumerState<RidesPage> {
           }
 
           final stage = _stageTitle(status, isDriver: isDriver);
-          return RefreshIndicator(
-            color: dgeGold,
-            onRefresh: () async {
-              try {
-                ref.invalidate(_activeTrip);
-                await ref.read(_activeTrip.future);
-              } on WorkspaceFailure {
-                // The provider renders the refresh error.
-              }
-            },
-            child: ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.all(16),
-              children: [
-                _ActiveRideLocation(
-                  trip: trip,
-                  stageTitle: stage,
-                  driver: useLive ? live.position : result.driver,
-                  showDriverPosition: isRider,
-                  canNavigate: isDriver && tracksAssignedDriver(status),
-                  onReviewCompletion:
-                      isDriver && status == 'in_progress' && id != null
-                      ? () => showRideDrawer<void>(
-                          context,
-                          _RideStageDrawer(tripId: id),
-                        )
-                      : null,
-                ),
-                _RideOverview(
-                  trip: trip,
-                  status: status,
-                  isDriver: isDriver,
-                  onShare: isRider && tracksAssignedDriver(status)
-                      ? () => _shareTrip(context, trip)
-                      : null,
-                  onDetails: id == null
-                      ? null
-                      : () => showRideDrawer<void>(
-                          context,
-                          _RideStageDrawer(tripId: id),
+          return Column(
+            children: [
+              Expanded(
+                child: RefreshIndicator(
+                  color: dgeGold,
+                  onRefresh: () async {
+                    try {
+                      ref.invalidate(_activeTrip);
+                      await ref.read(_activeTrip.future);
+                    } on WorkspaceFailure {
+                      // The provider renders the refresh error.
+                    }
+                  },
+                  child: ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      ValueListenableBuilder(
+                        valueListenable: _localDriver,
+                        builder: (_, local, _) => _ActiveRideLocation(
+                          trip: trip,
+                          stageTitle: stage,
+                          driver: isDriver && local?.tripId == id
+                              ? local?.position
+                              : useLive
+                              ? live.position
+                              : result.driver,
+                          showDriverPosition: isRider || isDriver,
+                          canNavigate: isDriver && tracksAssignedDriver(status),
+                          onReviewCompletion:
+                              isDriver && status == 'in_progress' && id != null
+                              ? () => _showTripDetails(id)
+                              : null,
                         ),
+                      ),
+                      if (id != null &&
+                          canShareDriverLocation(trip, result.user))
+                        DriverLocationControl(
+                          key: ValueKey((id, result.user)),
+                          trip: trip,
+                          viewerId: result.user,
+                          refreshing: activeTrip.isLoading,
+                          onPosition: (position) =>
+                              _localDriver.value = position == null
+                              ? null
+                              : (tripId: id, position: position),
+                        ),
+                      _RideOverview(
+                        trip: trip,
+                        status: status,
+                        isDriver: isDriver,
+                        onShare: isRider && tracksAssignedDriver(status)
+                            ? () => _shareTrip(context, trip)
+                            : null,
+                        onDetails: null,
+                      ),
+                      if (showOffer && offer != null) ...[
+                        const SizedBox(height: 10),
+                        RidePanel(
+                          highlighted: true,
+                          child: ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('Driver Counteroffer'),
+                            subtitle: Text(rideMoney(offer.counterFare!)),
+                            onTap: _acceptingCounter
+                                ? null
+                                : () => _acceptCounter(offer),
+                            trailing: const Icon(
+                              Icons.chevron_right,
+                              color: dgeGold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
-                if (showOffer && offer != null) ...[
-                  const SizedBox(height: 10),
-                  RidePanel(
-                    highlighted: true,
-                    child: ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Driver Counteroffer'),
-                      subtitle: Text(rideMoney(offer.counterFare!)),
-                      onTap: _acceptingCounter
-                          ? null
-                          : () => _acceptCounter(offer),
-                      trailing: const Icon(Icons.chevron_right, color: dgeGold),
+              ),
+              if (id != null)
+                SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: RidePrimaryButton(
+                        label: _rideDetailsLabel(status, isDriver),
+                        icon: Icons.arrow_forward,
+                        onPressed: () => _showTripDetails(id),
+                      ),
                     ),
                   ),
-                ],
-                if (canShareDriverLocation(trip, result.user))
-                  DriverLocationControl(
-                    key: ValueKey((id, result.user)),
-                    trip: trip,
-                    viewerId: result.user,
-                    refreshing: activeTrip.isLoading,
-                  ),
-              ],
-            ),
+                ),
+            ],
           );
         },
       ),
@@ -555,6 +695,13 @@ Future<void> _shareTrip(BuildContext context, WorkspaceRow trip) async {
   }
 }
 
+String _rideDetailsLabel(String? status, bool isDriver) => switch (status) {
+  'pending' => 'Manage Request',
+  'active' || 'en_route' when !isDriver => 'Track Driver',
+  'arrived' when !isDriver => 'Meet Driver',
+  _ => 'View Trip Details',
+};
+
 String _stageTitle(String? status, {required bool isDriver}) =>
     switch (status) {
       'pending' => isDriver ? 'Ride Requested' : 'Waiting for Driver',
@@ -614,14 +761,7 @@ class _RideOverview extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final title = _stageTitle(status, isDriver: isDriver);
     final tracking = !isDriver && (status == 'active' || status == 'en_route');
-    final button =
-        actionLabel ??
-        switch (status) {
-          'pending' => 'Manage Request',
-          'active' || 'en_route' when !isDriver => 'Track Driver',
-          'arrived' when !isDriver => 'Meet Driver',
-          _ => 'View Trip Details',
-        };
+    final button = actionLabel ?? _rideDetailsLabel(status, isDriver);
     final showVehicle = onShare != null && tracksAssignedDriver(status);
     final vehicle = showVehicle ? _activeVehicle(trip, ref) : null;
     final plate = showVehicle ? _licensePlate(trip, vehicle) : null;
@@ -716,7 +856,11 @@ class _RideOverview extends ConsumerWidget {
               icon: Icons.share_outlined,
               onPressed: onShare,
             ),
-            TextButton(onPressed: onDetails, child: const Text('Track Driver')),
+            if (onDetails != null)
+              TextButton(
+                onPressed: onDetails,
+                child: const Text('Track Driver'),
+              ),
           ],
           if (onDetails != null &&
               !(status == 'en_route' && tracking && onShare != null)) ...[
@@ -894,12 +1038,18 @@ class _RideStageDrawerState extends ConsumerState<_RideStageDrawer> {
         );
         return;
       }
-      await api.write(
+      final updated = await api.write(
         'drivers/trips/${Uri.encodeComponent(widget.tripId)}/$action',
       );
-      if (mounted) {
+      if (mounted && identical(api, ref.read(workspaceApiProvider))) {
+        if (action == 'complete' || action == 'cancel') {
+          Navigator.pop<WorkspaceRow>(context, {
+            ...?active.value?.trip,
+            ...?updated,
+            'status': action == 'complete' ? 'completed' : 'cancelled',
+          });
+        }
         ref.invalidate(_activeTrip);
-        if (action == 'complete' || action == 'cancel') Navigator.pop(context);
       }
     } on WorkspaceFailure catch (error) {
       if (mounted) setState(() => _error = error.message);
@@ -910,6 +1060,18 @@ class _RideStageDrawerState extends ConsumerState<_RideStageDrawer> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(_activeTrip, (_, next) {
+      if (_busy ||
+          next is! AsyncData ||
+          field(next.value?.trip, 'id') == widget.tripId) {
+        return;
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_busy && ModalRoute.of(context)?.isCurrent == true) {
+          Navigator.pop(context);
+        }
+      });
+    });
     final active = ref.watch(_activeTrip);
     final result = active.value;
     final trip = result?.trip;
@@ -1120,6 +1282,59 @@ bool _allowedRideAction(WorkspaceRow? trip, String? viewer, String action) {
   }.contains(field(trip, 'status'));
 }
 
+class _RideOutcomeDrawer extends StatelessWidget {
+  const _RideOutcomeDrawer({required this.trip});
+
+  final WorkspaceRow trip;
+
+  @override
+  Widget build(BuildContext context) {
+    final complete = trip['status'] == 'completed';
+    final accepted = trip['status'] == 'accepted';
+    final fare = trip['final_fare'];
+    return RideDrawer(
+      title: accepted
+          ? 'Ride Accepted'
+          : complete
+          ? 'Trip Completed'
+          : 'Ride Cancelled',
+      footer: RidePrimaryButton(
+        label: accepted ? 'Track Driver' : 'Done',
+        onPressed: () => Navigator.pop(context),
+      ),
+      children: [
+        Icon(
+          complete || accepted
+              ? Icons.check_circle_outline
+              : Icons.cancel_outlined,
+          color: dgeGold,
+          size: 46,
+        ),
+        const SizedBox(height: 14),
+        RidePanel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (accepted) ...[
+                const Text('Your driver is on the way.'),
+                const SizedBox(height: 8),
+              ],
+              _TripRoute(trip),
+              if (complete && fare is num) ...[
+                const Divider(),
+                Text(
+                  'Final fare · ${rideMoney(fare)}',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _ActiveRideLocation extends ConsumerStatefulWidget {
   const _ActiveRideLocation({
     required this.trip,
@@ -1167,15 +1382,15 @@ class _ActiveRideLocationState extends ConsumerState<_ActiveRideLocation> {
     final position = widget.driver;
     if (position == null) return;
     final now = DateTime.now();
-    if (now.difference(position.updatedAt) >= const Duration(minutes: 5)) {
+    if (now.difference(position.updatedAt) >= const Duration(minutes: 1)) {
       return;
     }
     final previous = _routeOrigin;
     if (previous != null &&
         _routedAt != null &&
-        (now.difference(_routedAt!) < const Duration(seconds: 25) ||
+        (now.difference(_routedAt!) < const Duration(seconds: 15) ||
             const Distance().as(LengthUnit.Meter, previous, position.point) <
-                225)) {
+                80)) {
       return;
     }
     _routeOrigin = position.point;
@@ -1214,7 +1429,9 @@ class _ActiveRideLocationState extends ConsumerState<_ActiveRideLocation> {
         ? null
         : DateTime.now().difference(position.updatedAt);
     final recent =
-        age != null && !age.isNegative && age < const Duration(minutes: 5);
+        age != null &&
+        age >= const Duration(seconds: -5) &&
+        age < const Duration(minutes: 1);
     final toDestination = trip['status'] == 'in_progress';
     final nextStop = toDestination ? destination : pickup;
     final straightLineKm = recent && position != null && nextStop != null
@@ -1225,18 +1442,35 @@ class _ActiveRideLocationState extends ConsumerState<_ActiveRideLocation> {
         recent && widget.showDriverPosition && _routeOrigin != null;
     final origin = trackApproach ? _routeOrigin : pickup;
     final target = trackApproach ? nextStop : destination;
-    final route =
-        widget.showDriverPosition &&
-            RideMap.configured &&
-            origin != null &&
-            target != null &&
-            origin != target
+    final route = origin != null && target != null && origin != target
         ? ref.watch(rideDirectionsProvider((origin, target))).value
         : null;
+    final tripRoute =
+        toDestination &&
+            pickup != null &&
+            destination != null &&
+            pickup != destination
+        ? ref.watch(rideDirectionsProvider((pickup, destination))).value
+        : null;
+    final progress = recent && position != null && tripRoute != null
+        ? rideRouteProgress(tripRoute.points, position.point)
+        : null;
+    final segment = trackApproach && position != null && route != null
+        ? rideRouteProgress(route.points, position.point)
+        : null;
+    final eta = route?.seconds;
+    final nextStopLabel = toDestination ? 'destination' : 'pickup';
+    final estimatedSeconds = eta != null && trackApproach
+        ? eta * (1 - (segment ?? 0))
+        : null;
+    final elapsedSince =
+        _dateField(trip, 'started_at') ??
+        _dateField(trip, 'accepted_at') ??
+        _dateField(trip, 'requested_at');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (RideMap.configured && pickup != null && destination != null)
+        if (pickup != null && destination != null)
           Stack(
             alignment: Alignment.topCenter,
             children: [
@@ -1244,7 +1478,10 @@ class _ActiveRideLocationState extends ConsumerState<_ActiveRideLocation> {
                 key: ValueKey(trip['id']),
                 pickup: pickup,
                 destination: destination,
-                driver: recent ? position?.point : null,
+                driver: position?.point,
+                driverLabel: recent
+                    ? 'Live driver position'
+                    : 'Last known driver position',
                 route: route?.points ?? const [],
                 height: (MediaQuery.sizeOf(context).height * .42).clamp(
                   270.0,
@@ -1266,6 +1503,49 @@ class _ActiveRideLocationState extends ConsumerState<_ActiveRideLocation> {
                 ),
               ),
             ],
+          ),
+        if (elapsedSince != null ||
+            estimatedSeconds != null ||
+            progress != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: RidePanel(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      if (elapsedSince != null)
+                        _RideElapsed(
+                          since: elapsedSince,
+                          label: trip['started_at'] != null
+                              ? 'Trip time'
+                              : trip['accepted_at'] != null
+                              ? 'Since acceptance'
+                              : 'Since request',
+                        ),
+                      if (estimatedSeconds != null)
+                        rideBadge(
+                          context,
+                          Icons.access_time,
+                          '${rideEta(estimatedSeconds)} to $nextStopLabel',
+                        ),
+                    ],
+                  ),
+                  if (progress != null) ...[
+                    const SizedBox(height: 10),
+                    LinearProgressIndicator(
+                      value: progress,
+                      semanticsLabel: 'Progress to destination',
+                      color: dgeGold,
+                      minHeight: 3,
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
         if (widget.canNavigate &&
             nextStop != null &&
@@ -1309,9 +1589,7 @@ class _ActiveRideLocationState extends ConsumerState<_ActiveRideLocation> {
             ),
             subtitle: Text(
               [
-                if (route?.seconds case final num seconds when trackApproach)
-                  rideEta(seconds)
-                else if (straightLineKm != null)
+                if (estimatedSeconds == null && straightLineKm != null)
                   '${rideDistance(straightLineKm)} straight line',
                 MaterialLocalizations.of(context).formatTimeOfDay(
                   TimeOfDay.fromDateTime(position.updatedAt.toLocal()),
@@ -1329,6 +1607,48 @@ class _ActiveRideLocationState extends ConsumerState<_ActiveRideLocation> {
           ),
         const SizedBox(height: 10),
       ],
+    );
+  }
+}
+
+DateTime? _dateField(WorkspaceRow row, String key) =>
+    DateTime.tryParse(field(row, key) ?? '');
+
+class _RideElapsed extends StatefulWidget {
+  const _RideElapsed({required this.since, required this.label});
+
+  final DateTime since;
+  final String label;
+
+  @override
+  State<_RideElapsed> createState() => _RideElapsedState();
+}
+
+class _RideElapsedState extends State<_RideElapsed> {
+  late final Timer _clock;
+
+  @override
+  void initState() {
+    super.initState();
+    _clock = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _clock.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final elapsed = DateTime.now().difference(widget.since);
+    final seconds = elapsed.isNegative ? 0 : elapsed.inSeconds;
+    final minutes = (seconds ~/ 60).toString().padLeft(2, '0');
+    final remainder = (seconds % 60).toString().padLeft(2, '0');
+    return rideBadge(
+      context,
+      Icons.timer_outlined,
+      '${widget.label} · $minutes:$remainder',
     );
   }
 }

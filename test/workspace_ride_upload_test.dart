@@ -4,16 +4,112 @@ import 'package:dge_app/features/workspace/data/workspace_api.dart';
 import 'package:dge_app/features/workspace/data/ride_tracking.dart';
 import 'package:dge_app/features/workspace/presentation/incoming_ride_drawer.dart';
 import 'package:dge_app/features/workspace/presentation/ride_booking.dart';
+import 'package:dge_app/features/workspace/presentation/ride_map.dart';
 import 'package:dge_app/features/workspace/presentation/ride_ui.dart';
 import 'package:dge_app/features/workspace/presentation/rides_page.dart';
 import 'package:dge_app/features/workspace/presentation/workspace_ui.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  test('Google Places sessions use URL-safe tokens within the API limit', () {
+    final first = ridePlaceSession();
+    expect(first, matches(RegExp(r'^[A-Za-z0-9_-]{1,36}$')));
+    expect(ridePlaceSession(), isNot(first));
+  });
+
+  testWidgets('looks up pickup and destination without Google keys', (
+    tester,
+  ) async {
+    const channel = MethodChannel('dge.app/mobile');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final lookups = <String>[];
+    messenger.setMockMethodCallHandler(channel, (message) async {
+      expect(message.method, 'searchRideAddress');
+      final query = message.arguments! as String;
+      lookups.add(query);
+      return switch (query) {
+        'Unlisted Street' => const <Object?>[],
+        'Ikeja, Lagos' => [
+          {
+            'label': 'Ikeja, Lagos, Nigeria',
+            'latitude': 6.6,
+            'longitude': 3.35,
+          },
+        ],
+        'Maryland, Lagos' => [
+          {
+            'label': 'Maryland, Lagos, Nigeria',
+            'latitude': 6.57,
+            'longitude': 3.37,
+          },
+        ],
+        _ => throw StateError('Unexpected address: $query'),
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final dio = Dio(BaseOptions(baseUrl: 'https://example.test/v1/'));
+    addTearDown(dio.close);
+    final requests = <RequestOptions>[];
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (request, handler) {
+          requests.add(request);
+          handler.resolve(
+            Response<Object?>(
+              requestOptions: request,
+              data: const <WorkspaceRow>[],
+            ),
+          );
+        },
+      ),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceApiProvider.overrideWithValue(WorkspaceApi(dio, 'token')),
+          ridePlacesProvider.overrideWithValue(null),
+        ],
+        child: const MaterialApp(home: Scaffold(body: RideBooking())),
+      ),
+    );
+    await tester.tap(find.text('Choose pickup'));
+    await tester.pumpAndSettle();
+    expect(find.text('Choose Pickup'), findsOneWidget);
+    expect(find.text('Set pin on map'), findsNothing);
+    final input = find.byType(TextField);
+    await tester.enterText(input, 'Unlisted Street');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(lookups, isEmpty);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No matching places'), findsOneWidget);
+    await tester.enterText(input, 'Ikeja, Lagos');
+    await tester.pump(const Duration(milliseconds: 700));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ikeja, Lagos, Nigeria'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Where to?'));
+    await tester.pumpAndSettle();
+    await tester.enterText(input, 'Maryland, Lagos');
+    await tester.pump(const Duration(milliseconds: 700));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Maryland, Lagos, Nigeria'));
+    await tester.pumpAndSettle();
+    expect(find.text('Maryland, Lagos, Nigeria'), findsOneWidget);
+    await tester.tap(find.text('See Available Drivers'));
+    await tester.pumpAndSettle();
+    expect(lookups, ['Unlisted Street', 'Ikeja, Lagos', 'Maryland, Lagos']);
+    expect(requests.single.path, 'drivers/nearby');
+    expect(requests.single.queryParameters['latitude'], 6.6);
+    expect(requests.single.queryParameters['longitude'], 3.35);
+  });
+
   testWidgets('books from GPS and a Google place with a fare offer', (
     tester,
   ) async {
@@ -45,11 +141,23 @@ void main() {
                       {
                         'driver_id': 'driver-1',
                         'driver_name': 'Test Driver',
+                        'latitude': 6.53,
+                        'longitude': 3.42,
                         'car_name': 'City Van',
                         'supported_vehicles': ['van'],
                         'is_online': true,
                         'is_available': true,
                         'is_booked': false,
+                      },
+                      {
+                        'driver_id': 'busy-driver',
+                        'driver_name': 'Booked Driver',
+                        'latitude': 6.51,
+                        'longitude': 3.43,
+                        'supported_vehicles': ['van'],
+                        'is_online': true,
+                        'is_available': true,
+                        'is_booked': true,
                       },
                     ]
                   : {'id': 'trip-1'},
@@ -73,6 +181,15 @@ void main() {
     await tester.tap(find.byTooltip('Use current location'));
     await tester.pumpAndSettle();
     expect(find.text('GPS Pickup'), findsOneWidget);
+    expect(find.text('Suggested GPS pickup'), findsOneWidget);
+    await tester.tap(find.text('Discard'));
+    await tester.pumpAndSettle();
+    expect(find.text('Use this pickup'), findsNothing);
+    await tester.tap(find.widgetWithText(ListTile, 'Use current location'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use this pickup'));
+    await tester.pumpAndSettle();
+    expect(find.text('GPS Pickup'), findsOneWidget);
     await tester.tap(find.text('Where to?'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'Airport');
@@ -92,9 +209,15 @@ void main() {
       'radius': 5,
     });
     expect(find.text('Registered plate LSD-482-KJ · Silver'), findsOneWidget);
-    await tester.tap(find.text('Test Driver'));
+    expect(
+      tester.widget<RideMap>(find.byType(RideMap)).nearbyDrivers.single.id,
+      'driver-1',
+    );
+    await tester.tap(find.byTooltip('Test Driver'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Review Ride'));
+    expect(find.text('Nearby Driver'), findsOneWidget);
+    expect(find.text('Estimated fare'), findsOneWidget);
+    await tester.tap(find.text('Select & Review Ride'));
     await tester.pumpAndSettle();
     expect(requests, hasLength(1));
     await tester.ensureVisible(find.text('Negotiate'));
@@ -176,6 +299,111 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('I Have Arrived'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final action in ['cancel', 'complete']) {
+    testWidgets('shows the $action outcome after a successful API update', (
+      tester,
+    ) async {
+      final dio = Dio(BaseOptions(baseUrl: 'https://example.test/'));
+      addTearDown(dio.close);
+      final isComplete = action == 'complete';
+      final viewer = isComplete ? 'driver' : 'rider';
+      final terminal = isComplete ? 'completed' : 'cancelled';
+      final trip = <String, Object?>{
+        'id': 'trip',
+        'rider_id': 'rider',
+        'driver_id': 'car',
+        'driver_user_id': 'driver',
+        'status': isComplete ? 'in_progress' : 'active',
+        'pickup_address': 'Ikeja',
+        'dropoff_address': 'Maryland',
+        'pickup_lat': 6.6,
+        'pickup_lng': 3.35,
+        'dropoff_lat': 6.57,
+        'dropoff_lng': 3.37,
+        'accepted_at': DateTime.now()
+            .subtract(const Duration(minutes: 2))
+            .toIso8601String(),
+        'driver_location': {
+          'lat': 6.59,
+          'lng': 3.36,
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+      };
+      var finished = false;
+      final mutations = <String>[];
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            final data = switch (request.path) {
+              'drivers/trips/active' => finished ? null : trip,
+              'users/me' => {'id': viewer},
+              'drivers/trips/trip' => {
+                ...trip,
+                'status': terminal,
+                'final_fare': 2500,
+              },
+              'drivers/trips/trip/cancel' ||
+              'drivers/trips/trip/complete' => () {
+                mutations.add(request.path);
+                finished = true;
+                return {'id': 'trip', 'status': terminal, 'final_fare': 2500};
+              }(),
+              _ => null,
+            };
+            handler.resolve(
+              Response<Object?>(requestOptions: request, data: data),
+            );
+          },
+        ),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workspaceApiProvider.overrideWithValue(WorkspaceApi(dio, 'token')),
+          ],
+          child: const MaterialApp(home: RidesPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(RideMap), findsOneWidget);
+      if (!isComplete) {
+        expect(
+          tester.widget<RideMap>(find.byType(RideMap)).driver,
+          const LatLng(6.59, 3.36),
+        );
+      }
+      expect(find.textContaining('Since acceptance'), findsOneWidget);
+      final details = find.text(
+        isComplete ? 'View Trip Details' : 'Track Driver',
+      );
+      await tester.ensureVisible(details);
+      await tester.tap(details);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(isComplete ? 'Complete Ride' : 'Cancel Ride'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      expect(mutations, ['drivers/trips/trip/$action']);
+      expect(
+        find.text(isComplete ? 'Trip Completed' : 'Ride Cancelled'),
+        findsOneWidget,
+      );
+      if (isComplete) {
+        expect(find.text('Final fare · ₦2,500.00'), findsOneWidget);
+      }
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  test('measures progress along a road route and ignores distant fixes', () {
+    const route = [LatLng(6.6, 3.35), LatLng(6.6, 3.36), LatLng(6.6, 3.37)];
+    expect(rideRouteProgress(route, const LatLng(6.6, 3.36)), closeTo(.5, .01));
+    expect(rideRouteProgress(route, const LatLng(7, 3.36)), isNull);
   });
 
   test('decodes a Google route as an open line and formats short ETA', () {

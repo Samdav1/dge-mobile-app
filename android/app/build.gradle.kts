@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import java.util.Base64
 
 plugins {
@@ -6,12 +7,22 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-val googleMapsKey = providers.gradleProperty("dart-defines").orNull
+val dartDefines = providers.gradleProperty("dart-defines").orNull
     ?.split(",")
     ?.map { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }
-    ?.firstOrNull { it.startsWith("DGE_GOOGLE_MAPS_KEY=") }
-    ?.substringAfter("=")
     .orEmpty()
+
+fun dartDefine(name: String): String? = dartDefines
+    .firstOrNull { it.startsWith("$name=") }
+    ?.substringAfter("=")
+    ?.trim()
+
+val googleMapsKey = dartDefine("DGE_GOOGLE_MAPS_KEY")
+val googleRidesKey = dartDefine("DGE_GOOGLE_RIDES_KEY")
+val localDevMaps = providers.fileContents(
+    rootProject.layout.projectDirectory.file("../config/maps.dev.local.json"),
+).asText.map { JsonSlurper().parseText(it) as? Map<*, *> ?: emptyMap<Any, Any>() }
+    .orElse(emptyMap<Any, Any>())
 
 android {
     namespace = "com.example.dge_app"
@@ -25,7 +36,8 @@ android {
 
     defaultConfig {
         applicationId = "com.dge.app"
-        manifestPlaceholders["dgeGoogleMapsKey"] = googleMapsKey
+        manifestPlaceholders["dgeGoogleMapsKey"] = googleMapsKey.orEmpty()
+        manifestPlaceholders["dgeLocalRidesKey"] = ""
         manifestPlaceholders["appAuthRedirectScheme"] = "com.dge.app"
         manifestPlaceholders["dgeResetLinkHost"] =
             providers.environmentVariable("DGE_RESET_LINK_HOST").orElse("reset.dge.invalid").get()
@@ -79,6 +91,19 @@ android {
 }
 
 androidComponents {
+    onVariants(selector().withBuildType("debug").withFlavor("environment" to "dev")) { variant ->
+        if (googleMapsKey == null) {
+            variant.manifestPlaceholders.put("dgeGoogleMapsKey", localDevMaps.map {
+                (it["DGE_GOOGLE_MAPS_KEY"] as? String)?.trim().orEmpty()
+            })
+        }
+        if (googleRidesKey == null) {
+            variant.manifestPlaceholders.put("dgeLocalRidesKey", localDevMaps.map {
+                (it["DGE_GOOGLE_RIDES_KEY"] as? String)?.trim().orEmpty()
+            })
+        }
+    }
+
     beforeVariants(selector().withBuildType("release").withFlavor("environment" to "prod")) {
         val signingVariables = listOf(
             "DGE_ANDROID_KEYSTORE",

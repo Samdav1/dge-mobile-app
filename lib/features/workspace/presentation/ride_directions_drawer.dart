@@ -20,14 +20,17 @@ final FutureProviderFamily<RideDirections?, (LatLng, LatLng)>
 rideDirectionsProvider = FutureProvider.autoDispose
     .family<RideDirections?, (LatLng, LatLng)>((ref, pair) async {
       final maps = ref.watch(ridePlacesProvider);
-      if (maps != null) return await maps.directions(pair.$1, pair.$2);
-      if (rideRoutingPath(_routePath) == null) return null;
-      return await fetchRideDirections(
-        ref.watch(workspaceApiProvider),
-        _routePath,
-        pair.$1,
-        pair.$2,
-      );
+      final proxy = rideRoutingPath(_routePath);
+      final api = proxy == null ? null : ref.watch(workspaceApiProvider);
+      if (maps != null) {
+        try {
+          return await maps.directions(pair.$1, pair.$2);
+        } on WorkspaceFailure {
+          if (api == null) rethrow;
+        }
+      }
+      if (api == null) return null;
+      return await fetchRideDirections(api, _routePath, pair.$1, pair.$2);
     }, retry: (_, _) => null);
 
 class RideDirectionsDrawer extends ConsumerStatefulWidget {

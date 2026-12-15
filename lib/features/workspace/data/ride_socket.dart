@@ -105,6 +105,7 @@ DriverPosition? positionForRide(
       viewerId != trip['rider_id'] ||
       trip['id'] is! String ||
       !tracksAssignedDriver(trip['status']) ||
+      (event.tripId == null && event.driverId == null) ||
       (event.tripId != null && event.tripId != trip['id']) ||
       (event.driverId != null && event.driverId != trip['driver_id'])) {
     return null;

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show FutureProviderFamily;
 import 'package:geolocator/geolocator.dart';
@@ -8,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/widgets/dge_input.dart';
 import '../../../core/widgets/dge_app_bar.dart';
+import '../data/device_ride_places.dart';
 import '../data/google_ride_maps.dart';
 import '../data/ride_tracking.dart';
 import '../data/workspace_api.dart';
@@ -64,6 +66,55 @@ String? rideVehicleName(WorkspaceRow? vehicle) {
   return model == null ? car : '$car $model';
 }
 
+Future<List<WorkspaceRow>> _availableRideDrivers(
+  WorkspaceApi api,
+  LatLng origin,
+) async {
+  final rows = await api.list(
+    'drivers/nearby',
+    query: {
+      'latitude': origin.latitude,
+      'longitude': origin.longitude,
+      'include_all': false,
+      'radius': 5,
+    },
+  );
+  final seen = <String>{};
+  return [
+    for (final row in rows)
+      if (row['is_online'] == true &&
+          row['is_available'] == true &&
+          row['is_booked'] != true)
+        if (field(row, 'driver_id') case final id? when seen.add(id)) row,
+  ]..sort((a, b) => _driverDistance(a).compareTo(_driverDistance(b)));
+}
+
+num _driverDistance(WorkspaceRow row) => switch (row['distance_km']) {
+  final num value when value.isFinite && value >= 0 => value,
+  _ => double.infinity,
+};
+
+final FutureProviderFamily<List<WorkspaceRow>, LatLng> _nearbyRidePreview =
+    FutureProvider.autoDispose.family<List<WorkspaceRow>, LatLng>((
+      ref,
+      origin,
+    ) async {
+      try {
+        return await _availableRideDrivers(
+          ref.watch(workspaceApiProvider),
+          origin,
+        );
+      } finally {
+        if (ref.mounted) {
+          final refresh = Timer(
+            const Duration(seconds: 12),
+            ref.invalidateSelf,
+          );
+          ref.onDispose(refresh.cancel);
+        }
+      }
+    }, retry: (_, _) => null);
+
 class RideBooking extends ConsumerStatefulWidget {
   const RideBooking({this.onBooked, this.header, super.key});
 
@@ -78,7 +129,8 @@ enum _Stop { pickup, destination }
 
 typedef _Fare = ({num base, num km, num distanceCharge, num total});
 
-class _RideBookingState extends ConsumerState<RideBooking> {
+class _RideBookingState extends ConsumerState<RideBooking>
+    with WidgetsBindingObserver {
   static const Map<String, (IconData, int, int, int)> _vehicles = {
     'car': (Icons.directions_car_outlined, 500, 300, 1000),
     'van': (Icons.airport_shuttle_outlined, 800, 450, 1500),
@@ -92,39 +144,68 @@ class _RideBookingState extends ConsumerState<RideBooking> {
   String _vehicle = 'car';
   int? _offerCents;
   bool _busy = false;
-  bool _locating = false;
   bool _submitted = false;
   String? _error;
   List<WorkspaceRow> _drivers = const [];
+  LatLng? _driversOrigin;
   String? _driver;
   int _step = 0;
   int _visibleDriverCount = 6;
   int _mapRevision = 0;
   _Stop? _mapStop;
+  LatLng _mapCenter = RideMap.defaultCenter;
+  bool _foreground = true;
+  bool _driverDrawerOpen = false;
   List<LatLng> _route = const [];
   int _routeRevision = 0;
 
   @override
   void initState() {
     super.initState();
-    if (googleRideMapEnabled) unawaited(_useAuthorizedPickup());
+    final binding = WidgetsBinding.instance;
+    _foreground =
+        binding.lifecycleState == null ||
+        binding.lifecycleState == AppLifecycleState.resumed;
+    binding.addObserver(this);
+    if (RideMap.configured) unawaited(_useLastKnownMapCenter());
   }
 
-  Future<void> _useAuthorizedPickup() async {
+  Future<void> _useLastKnownMapCenter() async {
     try {
       final permission = await Geolocator.checkPermission();
-      if (!mounted || _stops.containsKey(_Stop.pickup)) return;
-      if (permission == LocationPermission.whileInUse ||
-          permission == LocationPermission.always) {
-        await _locatePickup();
+      if (!mounted ||
+          (permission != LocationPermission.whileInUse &&
+              permission != LocationPermission.always)) {
+        return;
+      }
+      final position = await Geolocator.getLastKnownPosition();
+      if (!mounted ||
+          position == null ||
+          _stops.isNotEmpty ||
+          _mapCenter != RideMap.defaultCenter) {
+        return;
+      }
+      if (readCoordinates(position.latitude, position.longitude)
+          case final point?) {
+        setState(() {
+          _mapCenter = point;
+          _mapRevision++;
+        });
       }
     } on Exception {
-      // The rider can request a position or choose a place from the form.
+      // The initial map center remains usable without a saved GPS position.
     }
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (_foreground != foreground) setState(() => _foreground = foreground);
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _scroll.dispose();
     super.dispose();
   }
@@ -177,37 +258,14 @@ class _RideBookingState extends ConsumerState<RideBooking> {
     }
   }
 
-  Future<void> _locatePickup() async {
-    if (_locating || _busy) return;
-    final revision = _addressRevision[_Stop.pickup];
-    setState(() {
-      _locating = true;
-      _error = null;
-    });
-    try {
-      final point = await ref.read(ridePickupProvider)();
-      if (mounted && _addressRevision[_Stop.pickup] == revision) {
-        _setStop(_Stop.pickup, (point: point, label: ''), recenter: true);
-      }
-    } on WorkspaceFailure catch (error) {
-      if (mounted) setState(() => _error = error.message);
-    } on Exception {
-      if (mounted) {
-        setState(() => _error = 'Could not find your current location.');
-      }
-    } finally {
-      if (mounted) setState(() => _locating = false);
-    }
-  }
-
-  Future<void> _chooseStop(_Stop stop) async {
+  Future<void> _chooseStop(_Stop stop, {bool previewGps = false}) async {
     final maps = ref.read(ridePlacesProvider);
-    if (maps == null) {
+    if (maps == null && !deviceRideSearchSupported && stop != _Stop.pickup) {
       if (RideMap.configured) {
         setState(() => _mapStop = stop);
         _scrollToMap();
       } else {
-        setState(() => _error = 'Map search is unavailable on this build.');
+        setState(() => _error = 'Choose your stops in the DGE mobile app.');
       }
       return;
     }
@@ -217,6 +275,9 @@ class _RideBookingState extends ConsumerState<RideBooking> {
         maps: maps,
         stop: stop,
         near: _stops[_Stop.pickup]?.point,
+        initialLabel: _stops[stop]?.label ?? '',
+        previewGps: previewGps,
+        readPickup: stop == _Stop.pickup ? ref.read(ridePickupProvider) : null,
       ),
     );
     if (!mounted || result == null) return;
@@ -299,31 +360,20 @@ class _RideBookingState extends ConsumerState<RideBooking> {
       _error = null;
     });
     try {
-      final rows = await api.list(
-        'drivers/nearby',
-        query: {
-          'latitude': pickup.latitude,
-          'longitude': pickup.longitude,
-          'include_all': false,
-          'radius': 5,
-        },
-      );
+      final rows = await _availableRideDrivers(api, pickup);
       if (!mounted || !identical(api, ref.read(workspaceApiProvider))) return;
-      _drivers =
-          rows
-              .where(
-                (row) =>
-                    row['is_online'] == true &&
-                    row['is_available'] == true &&
-                    row['is_booked'] != true &&
-                    field(row, 'driver_id') != null,
-              )
-              .toList()
-            ..sort((a, b) => _driverDistance(a).compareTo(_driverDistance(b)));
-      _driver = null;
+      _drivers = rows;
+      _driversOrigin = pickup;
+      final previousDriver = _driver;
+      if (!_hasDriver(rows, previousDriver)) _driver = null;
       _visibleDriverCount = 6;
       _offerCents = null;
       _changeStep(1);
+      if (previousDriver != null && _driver == null) {
+        setState(
+          () => _error = 'That driver is no longer available for this pickup.',
+        );
+      }
     } on WorkspaceFailure catch (error) {
       if (mounted) setState(() => _error = error.message);
     } finally {
@@ -370,10 +420,100 @@ class _RideBookingState extends ConsumerState<RideBooking> {
     }
   }
 
-  static num _driverDistance(WorkspaceRow row) => switch (row['distance_km']) {
-    final num value when value.isFinite && value >= 0 => value,
-    _ => double.infinity,
-  };
+  bool _hasDriver(List<WorkspaceRow> rows, String? id) =>
+      id != null &&
+      rows.any((row) => field(row, 'driver_id') == id && _supportsVehicle(row));
+
+  void _onViewportChanged(LatLng point) {
+    if (_step != 0 || _mapStop != null || _stops.containsKey(_Stop.pickup)) {
+      return;
+    }
+    if (const Distance().as(LengthUnit.Meter, _mapCenter, point) >= 400) {
+      setState(() => _mapCenter = point);
+    }
+  }
+
+  void _reviewDrivers(List<WorkspaceRow> rows) {
+    if (_driver != null && !_hasDriver(rows, _driver)) {
+      setState(() {
+        _driver = null;
+        _error = 'That driver is no longer available. Choose another driver.';
+      });
+      return;
+    }
+    _drivers = rows;
+    _driversOrigin = _stops[_Stop.pickup]?.point;
+    _changeStep(2);
+  }
+
+  Future<void> _previewDriver(
+    WorkspaceRow driver, {
+    required LatLng? previewOrigin,
+  }) async {
+    if (_driverDrawerOpen || _busy || _mapStop != null) return;
+    final id = field(driver, 'driver_id');
+    if (id == null) return;
+    final api = ref.read(workspaceApiProvider);
+    final pickup = _stops[_Stop.pickup]?.point;
+    final destination = _stops[_Stop.destination]?.point;
+    final ready =
+        pickup != null && destination != null && pickup != destination;
+    _driverDrawerOpen = true;
+    try {
+      final chosen = await showRideDrawer<bool>(
+        context,
+        RideDrawer(
+          title: 'Nearby Driver',
+          footer: Builder(
+            builder: (context) => RidePrimaryButton(
+              label: ready ? 'Select & Review Ride' : 'Select Driver',
+              icon: Icons.arrow_forward,
+              onPressed: () => Navigator.pop(context, true),
+            ),
+          ),
+          children: [
+            Consumer(
+              builder: (_, sheetRef, _) =>
+                  _driverTile(driver, selectable: false, dataRef: sheetRef),
+            ),
+            if (ready)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Estimated fare'),
+                trailing: Text(rideMoney(_estimate(pickup, destination).total)),
+              ),
+          ],
+        ),
+      );
+      if (chosen != true ||
+          !mounted ||
+          !identical(api, ref.read(workspaceApiProvider))) {
+        return;
+      }
+      final rows = previewOrigin == null
+          ? _drivers
+          : ref.read(_nearbyRidePreview(previewOrigin)).value ??
+                _matchingSnapshot(previewOrigin);
+      if (!_hasDriver(rows, id)) {
+        setState(
+          () => _error =
+              'That driver is no longer available. Choose another driver.',
+        );
+        return;
+      }
+      setState(() {
+        _driver = id;
+        _offerCents = null;
+        _error = null;
+      });
+      if (ready) _reviewDrivers(rows);
+    } finally {
+      _driverDrawerOpen = false;
+    }
+  }
+
+  List<WorkspaceRow> _matchingSnapshot(LatLng origin) =>
+      _driversOrigin == origin ? _drivers : const [];
 
   bool _supportsVehicle(WorkspaceRow row) {
     final types = row['supported_vehicles'];
@@ -432,11 +572,15 @@ class _RideBookingState extends ConsumerState<RideBooking> {
     ),
   );
 
-  Widget _driverTile(WorkspaceRow driver, {required bool selectable}) {
+  Widget _driverTile(
+    WorkspaceRow driver, {
+    required bool selectable,
+    required WidgetRef dataRef,
+  }) {
     final id = field(driver, 'driver_id');
     final vehicle = id == null || field(driver, 'plate_number') != null
         ? null
-        : ref.watch(rideVehicleProvider(id)).value;
+        : dataRef.watch(rideVehicleProvider(id)).value;
     final name = field(driver, 'driver_name') ?? 'Driver';
     final distance = _driverDistance(driver);
     final selected = id == _driver;
@@ -496,20 +640,39 @@ class _RideBookingState extends ConsumerState<RideBooking> {
 
   @override
   Widget build(BuildContext context) {
-    final selected = _drivers
-        .where((row) => field(row, 'driver_id') == _driver)
-        .firstOrNull;
-    final matching = _drivers.where(_supportsVehicle).toList();
     final pickup = _stops[_Stop.pickup]?.point;
     final destination = _stops[_Stop.destination]?.point;
+    final previewOrigin = RideMap.configured && _foreground && _step < 2
+        ? pickup ?? _mapCenter
+        : null;
+    final preview = previewOrigin == null
+        ? null
+        : ref.watch(_nearbyRidePreview(previewOrigin));
+    final driverRows = previewOrigin == null
+        ? _drivers
+        : preview?.value ?? _matchingSnapshot(previewOrigin);
+    final matching = driverRows.where(_supportsVehicle).toList();
+    final selected = matching
+        .where((row) => field(row, 'driver_id') == _driver)
+        .firstOrNull;
+    final carRows = _step < 2 ? matching.take(12) : [?selected];
+    final cars = [
+      for (final driver in carRows)
+        if (field(driver, 'driver_id') case final id?)
+          if (_driverPoint(driver) case final point?)
+            (
+              id: id,
+              point: point,
+              label: field(driver, 'driver_name') ?? 'Driver',
+            ),
+    ];
+    final mapAvailability = switch (_step) {
+      0 || 1 when cars.isNotEmpty => '${cars.length} on map',
+      0 when preview?.hasValue == true => 'No available drivers nearby',
+      _ => null,
+    };
     final theme = Theme.of(context).textTheme;
     final top = widget.header?.call(_back);
-    final pickupIcon = _locating
-        ? const SizedBox.square(
-            dimension: 16,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          )
-        : const Icon(Icons.my_location, color: dgeGold);
     final reviewFare = _step == 2 && pickup != null && destination != null
         ? _estimate(pickup, destination)
         : null;
@@ -530,9 +693,11 @@ class _RideBookingState extends ConsumerState<RideBooking> {
                   children: [
                     Stack(
                       children: [
-                        if (RideMap.configured)
+                        if (RideMap.configured ||
+                            pickup != null ||
+                            destination != null)
                           RideMap(
-                            key: ValueKey((_step, _mapRevision, _driver)),
+                            key: ValueKey((_step, _mapRevision)),
                             height:
                                 (MediaQuery.sizeOf(context).height *
                                         (_step == 0 ? .34 : .24))
@@ -540,16 +705,29 @@ class _RideBookingState extends ConsumerState<RideBooking> {
                             pickup: pickup,
                             destination: destination,
                             route: _route,
-                            driver: selected == null
+                            nearbyDrivers: _mapStop == null ? cars : const [],
+                            center: pickup == null ? _mapCenter : null,
+                            onViewportChanged: _step == 0 && pickup == null
+                                ? _onViewportChanged
+                                : null,
+                            onDriverTap: _step == 2 || _mapStop != null
                                 ? null
-                                : _driverPoint(selected),
-                            nearbyDrivers: _step == 1
-                                ? matching
-                                      .map(_driverPoint)
-                                      .nonNulls
-                                      .take(12)
-                                      .toList()
-                                : const [],
+                                : (id) {
+                                    final driver = matching
+                                        .where(
+                                          (row) =>
+                                              field(row, 'driver_id') == id,
+                                        )
+                                        .firstOrNull;
+                                    if (driver != null) {
+                                      unawaited(
+                                        _previewDriver(
+                                          driver,
+                                          previewOrigin: previewOrigin,
+                                        ),
+                                      );
+                                    }
+                                  },
                             onTap: _mapStop == null
                                 ? null
                                 : (point) => _setStop(_mapStop!, (
@@ -565,6 +743,18 @@ class _RideBookingState extends ConsumerState<RideBooking> {
                             start: 16,
                             end: 16,
                             child: top,
+                          ),
+                        if (_mapStop == null && mapAvailability != null)
+                          PositionedDirectional(
+                            start: 10,
+                            bottom: 12,
+                            child: IgnorePointer(
+                              child: rideBadge(
+                                context,
+                                Icons.local_taxi_outlined,
+                                mapAvailability,
+                              ),
+                            ),
                           ),
                         if (_mapStop case final stop?)
                           PositionedDirectional(
@@ -650,10 +840,16 @@ class _RideBookingState extends ConsumerState<RideBooking> {
                                       trailing: stop == _Stop.pickup
                                           ? IconButton(
                                               tooltip: 'Use current location',
-                                              onPressed: _locating || _busy
+                                              onPressed: _busy
                                                   ? null
-                                                  : _locatePickup,
-                                              icon: pickupIcon,
+                                                  : () => _chooseStop(
+                                                      _Stop.pickup,
+                                                      previewGps: true,
+                                                    ),
+                                              icon: const Icon(
+                                                Icons.my_location,
+                                                color: dgeGold,
+                                              ),
                                             )
                                           : const Icon(Icons.chevron_right),
                                     ),
@@ -663,6 +859,14 @@ class _RideBookingState extends ConsumerState<RideBooking> {
                             const SizedBox(height: 14),
                             Text('Vehicle type', style: theme.titleSmall),
                             _vehiclePicker(),
+                            if (selected != null) ...[
+                              const SizedBox(height: 8),
+                              _driverTile(
+                                selected,
+                                selectable: false,
+                                dataRef: ref,
+                              ),
+                            ],
                           ],
                           if (_step == 1) ...[
                             if (matching.isEmpty)
@@ -677,7 +881,11 @@ class _RideBookingState extends ConsumerState<RideBooking> {
                             ))
                               Padding(
                                 padding: const EdgeInsets.only(bottom: 8),
-                                child: _driverTile(driver, selectable: true),
+                                child: _driverTile(
+                                  driver,
+                                  selectable: true,
+                                  dataRef: ref,
+                                ),
                               ),
                             if (matching.length > _visibleDriverCount)
                               TextButton(
@@ -693,7 +901,11 @@ class _RideBookingState extends ConsumerState<RideBooking> {
                           ],
                           if (reviewFare != null) ...[
                             if (selected != null)
-                              _driverTile(selected, selectable: false)
+                              _driverTile(
+                                selected,
+                                selectable: false,
+                                dataRef: ref,
+                              )
                             else
                               const RidePanel(
                                 child: Text('Any available driver'),
@@ -781,9 +993,8 @@ class _RideBookingState extends ConsumerState<RideBooking> {
                             loading: _busy || _submitted,
                             onPressed: switch (_step) {
                               0 => _find,
-                              1 when matching.isNotEmpty => () => _changeStep(
-                                2,
-                              ),
+                              1 when matching.isNotEmpty =>
+                                () => _reviewDrivers(driverRows),
                               2 => _request,
                               _ => null,
                             },
@@ -885,11 +1096,21 @@ class _RideBookingState extends ConsumerState<RideBooking> {
 }
 
 class _ChooseRidePlace extends StatefulWidget {
-  const _ChooseRidePlace({required this.maps, required this.stop, this.near});
+  const _ChooseRidePlace({
+    required this.maps,
+    required this.stop,
+    required this.initialLabel,
+    required this.previewGps,
+    this.near,
+    this.readPickup,
+  });
 
-  final GoogleRideMaps maps;
+  final GoogleRideMaps? maps;
   final _Stop stop;
+  final String initialLabel;
+  final bool previewGps;
   final LatLng? near;
+  final Future<LatLng> Function()? readPickup;
 
   @override
   State<_ChooseRidePlace> createState() => _ChooseRidePlaceState();
@@ -897,16 +1118,29 @@ class _ChooseRidePlace extends StatefulWidget {
 
 class _ChooseRidePlaceState extends State<_ChooseRidePlace> {
   final String _session = ridePlaceSession();
+  late final _query = TextEditingController(text: widget.initialLabel);
+  RidePlace? _gps;
+  bool _locating = false;
+  String? _gpsError;
+  late bool _useDevice = widget.maps == null;
   Timer? _debounce;
   int _generation = 0;
   bool _selecting = false;
   bool _searching = false;
   String? _status;
   List<RidePrediction> _results = const [];
+  List<RidePlace> _addresses = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.previewGps) unawaited(_previewPickup());
+  }
 
   @override
   void dispose() {
     _debounce?.cancel();
+    _query.dispose();
     super.dispose();
   }
 
@@ -914,40 +1148,89 @@ class _ChooseRidePlaceState extends State<_ChooseRidePlace> {
     _debounce?.cancel();
     final generation = ++_generation;
     final query = input.trim();
+    final maps = _useDevice ? null : widget.maps;
     setState(() {
-      _searching = query.length >= 3;
-      _results = const [];
+      _searching =
+          query.length >= 3 && (maps != null || deviceRideSearchSupported);
+      if (!_searching) {
+        _results = const [];
+        _addresses = const [];
+      }
       _status = null;
     });
     if (!_searching) return;
-    _debounce = Timer(const Duration(milliseconds: 350), () async {
-      try {
-        final results = await widget.maps.search(
-          query,
-          _session,
-          near: widget.near,
-        );
-        if (!mounted || generation != _generation) return;
-        setState(() {
-          _results = results;
-          _status = results.isEmpty ? 'No matching places.' : null;
-          _searching = false;
-        });
-      } on WorkspaceFailure catch (error) {
-        if (!mounted || generation != _generation) return;
-        setState(() {
-          _status = error.message;
-          _searching = false;
-        });
-      }
+    _debounce = Timer(
+      Duration(milliseconds: maps == null ? 650 : 350),
+      () async {
+        try {
+          final suggestions = maps == null
+              ? const <RidePrediction>[]
+              : await maps.search(query, _session, near: widget.near);
+          final addresses = maps == null
+              ? await searchDeviceRidePlaces(query)
+              : const <RidePlace>[];
+          if (!mounted || generation != _generation) return;
+          setState(() {
+            _results = suggestions;
+            _addresses = addresses;
+            _status = suggestions.isEmpty && addresses.isEmpty
+                ? 'No matching places. Try adding the city or neighbourhood.'
+                : null;
+          });
+        } on WorkspaceFailure catch (error) {
+          if (!mounted || generation != _generation) return;
+          setState(() {
+            _results = const [];
+            _addresses = const [];
+            _status = error.message;
+          });
+        } finally {
+          if (mounted && generation == _generation) {
+            setState(() => _searching = false);
+          }
+        }
+      },
+    );
+  }
+
+  Future<void> _previewPickup() async {
+    final read = widget.readPickup;
+    if (read == null || _locating) return;
+    setState(() {
+      _locating = true;
+      _gpsError = null;
     });
+    try {
+      final point = await read();
+      if (!mounted) return;
+      setState(() => _gps = (point: point, label: 'Current GPS location'));
+      if (widget.maps case final maps?) {
+        try {
+          final label = await maps.address(point);
+          if (mounted && _gps?.point == point && label != null) {
+            setState(() => _gps = (point: point, label: label));
+          }
+        } on WorkspaceFailure {
+          // The rider can still confirm the GPS coordinates.
+        }
+      }
+    } on WorkspaceFailure catch (error) {
+      if (mounted) setState(() => _gpsError = error.message);
+    } on Exception {
+      if (mounted) {
+        setState(() => _gpsError = 'Could not find your current location.');
+      }
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
   }
 
   Future<void> _choose(RidePrediction item) async {
-    if (_selecting) return;
+    final maps = widget.maps;
+    if (_selecting || maps == null) return;
     setState(() => _selecting = true);
     try {
-      final place = await widget.maps.place(item, _session);
+      final place = await maps.place(item, _session);
       if (mounted) Navigator.pop(context, (place: place, onMap: false));
     } on WorkspaceFailure catch (error) {
       if (mounted) {
@@ -963,21 +1246,61 @@ class _ChooseRidePlaceState extends State<_ChooseRidePlace> {
   Widget build(BuildContext context) => RideDrawer(
     title: widget.stop == _Stop.pickup ? 'Choose Pickup' : 'Choose Destination',
     busy: _selecting,
-    footer: TextButton.icon(
-      onPressed: _selecting
-          ? null
-          : () => Navigator.pop(context, (place: null, onMap: true)),
-      icon: const Icon(Icons.location_on_outlined),
-      label: const Text('Set pin on map'),
+    footer: RideMap.configured
+        ? TextButton.icon(
+            onPressed: _selecting
+                ? null
+                : () => Navigator.pop(context, (place: null, onMap: true)),
+            icon: const Icon(Icons.location_on_outlined),
+            label: const Text('Set pin on map'),
+          )
+        : null,
+    headerContent: DgeInput(
+      controller: _query,
+      label: 'Search a place or address',
+      hint: 'Street or landmark, city',
+      prefixIcon: const Icon(Icons.search),
+      autofocus: !widget.previewGps,
+      enabled: !_selecting,
+      inputFormatters: [LengthLimitingTextInputFormatter(200)],
+      onChanged: _search,
     ),
     children: [
-      DgeInput(
-        label: 'Search a place or address',
-        prefixIcon: const Icon(Icons.search),
-        autofocus: true,
-        enabled: !_selecting,
-        onChanged: _search,
-      ),
+      if (widget.readPickup != null)
+        if (_gps case final gps?)
+          RidePanel(
+            highlighted: true,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Suggested GPS pickup'),
+                Text(gps.label),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    FilledButton(
+                      onPressed: () =>
+                          Navigator.pop(context, (place: gps, onMap: false)),
+                      child: const Text('Use this pickup'),
+                    ),
+                    TextButton(
+                      onPressed: () => setState(() => _gps = null),
+                      child: const Text('Discard'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          )
+        else
+          ListTile(
+            leading: const Icon(Icons.my_location, color: dgeGold),
+            title: Text(
+              _locating ? 'Finding your location…' : 'Use current location',
+            ),
+            onTap: _locating || _selecting ? null : _previewPickup,
+          ),
+      if (_gpsError case final error?) Text(error),
       if (_searching || _selecting) const LinearProgressIndicator(minHeight: 2),
       if (_status case final status?)
         Padding(
@@ -991,10 +1314,28 @@ class _ChooseRidePlaceState extends State<_ChooseRidePlace> {
           title: Text(result.label),
           onTap: () => _choose(result),
         ),
-      const Padding(
-        padding: EdgeInsets.all(8),
-        child: Text('Google Maps', textAlign: TextAlign.end),
-      ),
+      for (final address in _addresses)
+        ListTile(
+          leading: const Icon(Icons.location_on_outlined, color: dgeGold),
+          title: Text(address.label),
+          onTap: () => Navigator.pop(context, (place: address, onMap: false)),
+        ),
+      if (!_useDevice) ...[
+        if (deviceRideSearchSupported && _status != null)
+          TextButton(
+            onPressed: _selecting
+                ? null
+                : () {
+                    _useDevice = true;
+                    _search(_query.text);
+                  },
+            child: const Text('Use device address search'),
+          ),
+        const Padding(
+          padding: EdgeInsets.all(8),
+          child: Text('Google Maps', textAlign: TextAlign.end),
+        ),
+      ],
     ],
   );
 }

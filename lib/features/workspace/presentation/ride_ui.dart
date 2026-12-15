@@ -55,6 +55,8 @@ class RideDrawer extends StatelessWidget {
     required this.title,
     required this.children,
     this.subtitle,
+    this.headerContent,
+    this.headerActions = const [],
     this.footer,
     this.busy = false,
     super.key,
@@ -62,6 +64,8 @@ class RideDrawer extends StatelessWidget {
 
   final String title;
   final String? subtitle;
+  final Widget? headerContent;
+  final List<Widget> headerActions;
   final List<Widget> children;
   final Widget? footer;
   final bool busy;
@@ -90,6 +94,7 @@ class RideDrawer extends StatelessWidget {
                     ],
                   ),
                 ),
+                ...headerActions,
                 IconButton(
                   onPressed: busy ? null : () => Navigator.pop(context),
                   icon: const Icon(Icons.close),
@@ -98,6 +103,11 @@ class RideDrawer extends StatelessWidget {
               ],
             ),
           ),
+          if (headerContent case final header?)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: header,
+            ),
           Flexible(
             child: ListView(
               shrinkWrap: true,

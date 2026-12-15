@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter_map/flutter_map.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart' as google;
@@ -8,15 +9,20 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/widgets/dge_app_bar.dart';
 import '../data/google_ride_maps.dart';
 
+typedef RideDriverPin = ({String id, String label, LatLng point});
+
 class RideMap extends StatefulWidget {
   const RideMap({
     this.pickup,
     this.destination,
+    this.center,
     this.driver,
     this.nearbyDrivers = const [],
     this.driverLabel = 'Last reported driver position',
     this.route = const [],
     this.onTap,
+    this.onDriverTap,
+    this.onViewportChanged,
     this.height,
     super.key,
   });
@@ -24,18 +30,23 @@ class RideMap extends StatefulWidget {
   static const _tiles = String.fromEnvironment('DGE_MAP_TILE_URL');
   static const _darkTiles = String.fromEnvironment('DGE_MAP_DARK_TILE_URL');
   static const _attribution = String.fromEnvironment('DGE_MAP_ATTRIBUTION');
+  static const defaultCenter = LatLng(6.5244, 3.3792);
 
-  static bool get configured =>
-      googleRideMapEnabled ||
-      (_tiles.startsWith('https://') && _attribution.isNotEmpty);
+  static bool get _rasterConfigured =>
+      _tiles.startsWith('https://') && _attribution.isNotEmpty;
+
+  static bool get configured => googleRideMapEnabled || _rasterConfigured;
 
   final LatLng? pickup;
   final LatLng? destination;
+  final LatLng? center;
   final LatLng? driver;
-  final List<LatLng> nearbyDrivers;
+  final List<RideDriverPin> nearbyDrivers;
   final String driverLabel;
   final List<LatLng> route;
   final ValueChanged<LatLng>? onTap;
+  final ValueChanged<String>? onDriverTap;
+  final ValueChanged<LatLng>? onViewportChanged;
   final double? height;
 
   @override
@@ -44,19 +55,72 @@ class RideMap extends StatefulWidget {
 
 class _RideMapState extends State<RideMap> {
   final _controller = MapController();
-  static const _routeGold = Color(0xFFB88A1E);
+  google.BitmapDescriptor? _carIcon;
+  bool _creatingCar = false;
   google.GoogleMapController? _googleController;
+  LatLng? _cameraCenter;
   bool? _dark;
+
+  Future<void> _prepareCarIcon() async {
+    if (!googleRideMapEnabled ||
+        _creatingCar ||
+        _carIcon != null ||
+        (widget.driver == null && widget.nearbyDrivers.isEmpty)) {
+      return;
+    }
+    _creatingCar = true;
+    final painter = TextPainter(
+      text: TextSpan(
+        text: String.fromCharCode(Icons.local_taxi.codePoint),
+        style: const TextStyle(
+          fontSize: 41,
+          color: Colors.white,
+          fontFamily: 'MaterialIcons',
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    const center = Offset(34, 34);
+    canvas
+      ..drawCircle(center, 34, Paint()..color = Colors.white)
+      ..drawCircle(center, 30, Paint()..color = dgeGold);
+    painter.paint(
+      canvas,
+      center - Offset(painter.width / 2, painter.height / 2),
+    );
+    painter.dispose();
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(68, 68);
+    try {
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (mounted && bytes != null) {
+        setState(
+          () => _carIcon = google.BitmapDescriptor.bytes(
+            bytes.buffer.asUint8List(),
+            width: 34,
+            height: 34,
+          ),
+        );
+      }
+    } finally {
+      image.dispose();
+      picture.dispose();
+    }
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _dark ??= Theme.of(context).brightness == Brightness.dark;
+    unawaited(_prepareCarIcon());
   }
 
   @override
   void didUpdateWidget(covariant RideMap oldWidget) {
     super.didUpdateWidget(oldWidget);
+    unawaited(_prepareCarIcon());
     final firstRoute = oldWidget.route.isEmpty && widget.route.isNotEmpty;
     final firstDriver = oldWidget.driver == null && widget.driver != null;
     if ((firstRoute || firstDriver) && widget.onTap == null) {
@@ -68,6 +132,7 @@ class _RideMapState extends State<RideMap> {
 
   List<LatLng> get _points => {
     ...[widget.pickup, widget.destination, widget.driver].nonNulls,
+    ...widget.nearbyDrivers.map((driver) => driver.point),
     ...widget.route,
   }.toList();
 
@@ -104,13 +169,27 @@ class _RideMapState extends State<RideMap> {
     );
   }
 
-  google.Marker _marker(String id, LatLng point, String label, double hue) =>
-      google.Marker(
-        markerId: google.MarkerId(id),
-        position: _googlePoint(point),
-        infoWindow: google.InfoWindow(title: label),
-        icon: google.BitmapDescriptor.defaultMarkerWithHue(hue),
-      );
+  google.Marker _marker(
+    String id,
+    LatLng point,
+    String label,
+    double hue, {
+    bool car = false,
+    VoidCallback? onTap,
+  }) => google.Marker(
+    markerId: google.MarkerId(id),
+    position: _googlePoint(point),
+    onTap: onTap,
+    consumeTapEvents: onTap != null,
+    zIndexInt: car ? 1 : 0,
+    infoWindow: google.InfoWindow(title: label),
+    anchor: car && _carIcon != null
+        ? const Offset(.5, .5)
+        : const Offset(.5, 1),
+    icon:
+        (car ? _carIcon : null) ??
+        google.BitmapDescriptor.defaultMarkerWithHue(hue),
+  );
 
   Widget _nativeMap(List<LatLng> points) => Stack(
     children: [
@@ -118,7 +197,7 @@ class _RideMapState extends State<RideMap> {
         child: google.GoogleMap(
           initialCameraPosition: google.CameraPosition(
             target: _googlePoint(
-              points.firstOrNull ?? const LatLng(6.5244, 3.3792),
+              widget.center ?? points.firstOrNull ?? RideMap.defaultCenter,
             ),
             zoom: points.isEmpty ? 12 : 15,
           ),
@@ -128,8 +207,21 @@ class _RideMapState extends State<RideMap> {
           zoomControlsEnabled: false,
           onMapCreated: (controller) {
             _googleController = controller;
-            if (points.length > 1 && widget.onTap == null) {
+            if (points.length > 1 &&
+                widget.onTap == null &&
+                widget.onViewportChanged == null) {
               unawaited(_fitGoogle(points));
+            }
+          },
+          onCameraMove: widget.onViewportChanged == null
+              ? null
+              : (position) => _cameraCenter = LatLng(
+                  position.target.latitude,
+                  position.target.longitude,
+                ),
+          onCameraIdle: () {
+            if (_cameraCenter case final center?) {
+              widget.onViewportChanged?.call(center);
             }
           },
           onTap: widget.onTap == null
@@ -142,17 +234,25 @@ class _RideMapState extends State<RideMap> {
             if (widget.destination case final point?)
               _marker('destination', point, 'Destination', 0),
             if (widget.driver case final point?)
-              _marker('driver', point, widget.driverLabel, 43),
-            for (final (index, point) in widget.nearbyDrivers.indexed)
-              if (point != widget.driver)
-                _marker('nearby-$index', point, 'Available driver', 43),
+              _marker('driver', point, widget.driverLabel, 43, car: true),
+            for (final driver in widget.nearbyDrivers)
+              _marker(
+                'nearby-${driver.id}',
+                driver.point,
+                driver.label,
+                43,
+                car: true,
+                onTap: widget.onDriverTap == null
+                    ? null
+                    : () => widget.onDriverTap!(driver.id),
+              ),
           },
           polylines: {
             if (widget.route.length > 1)
               google.Polyline(
                 polylineId: const google.PolylineId('driving-route'),
                 points: widget.route.map(_googlePoint).toList(),
-                color: _routeGold,
+                color: dgeGold,
                 width: 4,
                 startCap: google.Cap.roundCap,
                 endCap: google.Cap.roundCap,
@@ -219,10 +319,18 @@ class _RideMapState extends State<RideMap> {
             : FlutterMap(
                 mapController: _controller,
                 options: MapOptions(
+                  backgroundColor: Theme.of(context)
+                      .colorScheme
+                      .surfaceContainer,
                   initialCenter:
-                      points.firstOrNull ?? const LatLng(6.5244, 3.3792),
+                      widget.center ??
+                      points.firstOrNull ??
+                      RideMap.defaultCenter,
                   initialZoom: 12,
-                  initialCameraFit: widget.onTap == null && points.length > 1
+                  initialCameraFit:
+                      widget.onTap == null &&
+                          widget.onViewportChanged == null &&
+                          points.length > 1
                       ? CameraFit.coordinates(
                           coordinates: points,
                           padding: const EdgeInsets.all(34),
@@ -232,22 +340,28 @@ class _RideMapState extends State<RideMap> {
                   onTap: widget.onTap == null
                       ? null
                       : (_, point) => widget.onTap!(point),
+                  onMapEvent: (event) {
+                    if (event is MapEventMoveEnd) {
+                      widget.onViewportChanged?.call(event.camera.center);
+                    }
+                  },
                 ),
                 children: [
-                  TileLayer(
-                    urlTemplate:
-                        _dark == true &&
-                            RideMap._darkTiles.startsWith('https://')
-                        ? RideMap._darkTiles
-                        : RideMap._tiles,
-                    userAgentPackageName: 'com.dge.app',
-                  ),
+                  if (RideMap._rasterConfigured)
+                    TileLayer(
+                      urlTemplate:
+                          _dark == true &&
+                              RideMap._darkTiles.startsWith('https://')
+                          ? RideMap._darkTiles
+                          : RideMap._tiles,
+                      userAgentPackageName: 'com.dge.app',
+                    ),
                   if (widget.route.length > 1)
                     PolylineLayer(
                       polylines: [
                         Polyline(
                           points: widget.route,
-                          color: _routeGold,
+                          color: dgeGold,
                           strokeWidth: 4,
                         ),
                       ],
@@ -270,18 +384,27 @@ class _RideMapState extends State<RideMap> {
                             child: Icon(Icons.flag, color: Color(0xFF423E34)),
                           ),
                         ),
-                      for (final point in widget.nearbyDrivers)
-                        if (point != widget.driver)
-                          Marker(
-                            point: point,
-                            child: const Tooltip(
-                              message: 'Available driver',
-                              child: Icon(
-                                Icons.local_taxi_outlined,
-                                color: dgeGold,
+                      for (final driver in widget.nearbyDrivers)
+                        Marker(
+                          point: driver.point,
+                          width: 44,
+                          height: 44,
+                          child: Tooltip(
+                            message: driver.label,
+                            child: IconButton.filled(
+                              onPressed: widget.onDriverTap == null
+                                  ? null
+                                  : () => widget.onDriverTap!(driver.id),
+                              style: IconButton.styleFrom(
+                                backgroundColor: dgeGold,
+                                disabledBackgroundColor: dgeGold,
+                                foregroundColor: Colors.white,
+                                disabledForegroundColor: Colors.white,
                               ),
+                              icon: const Icon(Icons.local_taxi, size: 21),
                             ),
                           ),
+                        ),
                       if (widget.driver case final point?)
                         Marker(
                           point: point,
@@ -318,7 +441,11 @@ class _RideMapState extends State<RideMap> {
                     alignment: Alignment.bottomRight,
                     child: ColoredBox(
                       color: Theme.of(context).colorScheme.surface,
-                      child: const Text(RideMap._attribution),
+                      child: Text(
+                        RideMap._rasterConfigured
+                            ? RideMap._attribution
+                            : 'Street map unavailable',
+                      ),
                     ),
                   ),
                 ],

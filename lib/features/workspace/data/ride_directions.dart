@@ -12,6 +12,37 @@ typedef RideDirections = ({
   num? seconds,
 });
 
+double? rideRouteProgress(List<LatLng> points, LatLng position) {
+  if (points.length < 2) return null;
+  const distance = Distance(roundResult: false);
+  var total = 0.0;
+  var closest = double.infinity;
+  var travelled = 0.0;
+  for (var index = 1; index < points.length; index++) {
+    final start = points[index - 1];
+    final end = points[index];
+    final length = distance(start, end);
+    if (length == 0) continue;
+    final fromStart = distance(start, position);
+    final fromEnd = distance(end, position);
+    final fraction =
+        ((fromStart * fromStart + length * length - fromEnd * fromEnd) /
+                (2 * length * length))
+            .clamp(0.0, 1.0);
+    final projected = LatLng(
+      start.latitude + (end.latitude - start.latitude) * fraction,
+      start.longitude + (end.longitude - start.longitude) * fraction,
+    );
+    final offset = distance(projected, position);
+    if (offset < closest) {
+      closest = offset;
+      travelled = total + fraction * length;
+    }
+    total += length;
+  }
+  return total > 0 && closest <= 150 ? travelled / total : null;
+}
+
 String? rideRoutingPath(String value) {
   if (value.isEmpty ||
       !RegExp(r'^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$').hasMatch(value)) {
