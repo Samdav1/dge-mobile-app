@@ -49,6 +49,8 @@ abstract final class AppTheme {
     checkmarkColor: Colors.white,
   );
 
+  static const _progressTheme = ProgressIndicatorThemeData(linearMinHeight: 1);
+
   static ThemeData get light {
     return ThemeData(
       useMaterial3: true,
@@ -56,6 +58,7 @@ abstract final class AppTheme {
       cardTheme: _cardTheme,
       chipTheme: _chipTheme,
       dialogTheme: _dialogTheme,
+      progressIndicatorTheme: _progressTheme,
       colorScheme: ColorScheme.fromSeed(
         seedColor: dgeGold,
         primary: dgeGold,
@@ -73,6 +76,7 @@ abstract final class AppTheme {
       bottomSheetTheme: _bottomSheetTheme,
       cardTheme: _cardTheme.copyWith(color: const Color(0xFF242424)),
       chipTheme: _chipTheme,
+      progressIndicatorTheme: _progressTheme,
       brightness: Brightness.dark,
       fontFamily: _fontFamily,
       textTheme: _textTheme,

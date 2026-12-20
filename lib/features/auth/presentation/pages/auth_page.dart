@@ -11,6 +11,8 @@ import '../../../ecosystem/presentation/ecosystem_page.dart';
 import '../../domain/entities/auth_failure.dart';
 import '../auth_controller.dart';
 import '../auth_state.dart';
+import '../email_verification.dart';
+import '../../../workspace/data/workspace_api.dart';
 import '../password_rules.dart';
 import 'auth_drawer_scaffold.dart';
 import 'password_recovery_page.dart';
@@ -31,6 +33,7 @@ class _AuthPageState extends ConsumerState<AuthPage> {
   final _confirmationController = TextEditingController();
 
   bool _showingSignInResult = false;
+  bool _googleBusy = false;
 
   void _openRecovery() {
     Navigator.of(context).push<void>(
@@ -61,25 +64,78 @@ class _AuthPageState extends ConsumerState<AuthPage> {
         if (mounted && action == SignInRecovery.reset) _openRecovery();
         return;
       }
-      _passwordController.clear();
-      await showDgeBottomSheet<void>(
-        context: context,
-        isDismissible: false,
-        enableDrag: false,
-        builder: (_) => SignInSuccessDrawer(
-          identifier: identifier,
-          switchAccount: () async {
-            await controller.logout();
-            if (!mounted || ref.read(authControllerProvider).session != null) {
-              return false;
-            }
-            _emailController.clear();
-            return true;
-          },
-        ),
-      );
+      await _completeSignIn(identifier);
     } finally {
       if (mounted) setState(() => _showingSignInResult = false);
+    }
+  }
+
+  Future<void> _continueWithGoogle() async {
+    if (_showingSignInResult || ref.read(authControllerProvider).isSubmitting) {
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _googleBusy = true;
+      _showingSignInResult = true;
+    });
+    try {
+      final identifier = await ref
+          .read(authControllerProvider.notifier)
+          .continueWithGoogle(referralCode: _referralController.text);
+      if (mounted && identifier != null) await _completeSignIn(identifier);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _googleBusy = false;
+          _showingSignInResult = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _completeSignIn(String identifier) async {
+    final controller = ref.read(authControllerProvider.notifier);
+    final session = ref.read(authControllerProvider).session;
+    _passwordController.clear();
+    _confirmationController.clear();
+    _referralController.clear();
+    await showDgeBottomSheet<void>(
+      context: context,
+      isDismissible: false,
+      enableDrag: false,
+      builder: (_) => SignInSuccessDrawer(
+        identifier: identifier,
+        switchAccount: () async {
+          await controller.logout();
+          if (!mounted || ref.read(authControllerProvider).session != null) {
+            return false;
+          }
+          _emailController.clear();
+          return true;
+        },
+      ),
+    );
+    if (mounted &&
+        session != null &&
+        ref.read(authControllerProvider).session == session) {
+      unawaited(_remindAboutEmail());
+    }
+  }
+
+  Future<void> _remindAboutEmail() async {
+    final session = ref.read(authControllerProvider).session;
+    try {
+      final status = await ref.read(emailVerificationProvider.future);
+      if (!mounted ||
+          ref.read(authControllerProvider).session != session ||
+          status != EmailVerificationStatus.unverified ||
+          ModalRoute.isCurrentOf(context) != true) {
+        return;
+      }
+      await showEmailVerificationReminder(context);
+    } on WorkspaceFailure {
+      // Profile & Settings provides an explicit retry if the check fails.
     }
   }
 
@@ -141,6 +197,8 @@ class _AuthPageState extends ConsumerState<AuthPage> {
         submitting: authState.isSubmitting || _showingSignInResult,
         message: _showingSignInResult ? null : authState.message,
         onReset: _openRecovery,
+        onGoogle: _continueWithGoogle,
+        googleBusy: _googleBusy,
         onSubmit: () async {
           FocusScope.of(context).unfocus();
           if (!isRegister) {
@@ -182,6 +240,8 @@ class _AuthCard extends StatelessWidget {
     required this.onModeChanged,
     required this.onSubmit,
     required this.onReset,
+    required this.onGoogle,
+    required this.googleBusy,
     required this.usernameController,
     required this.referralController,
     required this.confirmationController,
@@ -203,6 +263,8 @@ class _AuthCard extends StatelessWidget {
   final ValueChanged<AuthMode> onModeChanged;
   final VoidCallback onSubmit;
   final VoidCallback onReset;
+  final VoidCallback onGoogle;
+  final bool googleBusy;
   final TextEditingController usernameController;
   final TextEditingController referralController;
   final TextEditingController confirmationController;
@@ -212,6 +274,9 @@ class _AuthCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isRegister = mode == AuthMode.register;
+    final googleLabel = isRegister
+        ? 'Sign up with Google'
+        : 'Continue with Google';
 
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
@@ -400,7 +465,7 @@ class _AuthCard extends StatelessWidget {
                     ),
                   ),
                   child: ButtonLoadingLabel(
-                    loading: submitting,
+                    loading: submitting && !googleBusy,
                     label: isRegister ? 'Create Account  →' : 'Login',
                   ),
                 ),
@@ -430,26 +495,33 @@ class _AuthCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 12),
-            Tooltip(
-              message: 'Google sign-in is unavailable on this build.',
-              child: OutlinedButton.icon(
-                onPressed: null,
-                style: ButtonStyle(
-                  foregroundColor: WidgetStatePropertyAll(colors.onSurface),
-                  side: WidgetStatePropertyAll(
-                    BorderSide(color: colors.outlineVariant),
-                  ),
-                ),
-                icon: Image.asset(
-                  'assets/auth/google-g.png',
-                  width: 17,
-                  height: 17,
-                  excludeFromSemantics: true,
-                ),
-                label: Text(
-                  isRegister ? 'Sign up with Google' : 'Continue with Google',
-                ),
+            OutlinedButton(
+              onPressed: submitting ? null : onGoogle,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: colors.onSurface,
+                side: BorderSide(color: colors.outlineVariant),
               ),
+              child: googleBusy
+                  ? ButtonLoadingLabel(
+                      label: googleLabel,
+                      loading: true,
+                      filled: false,
+                    )
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: 8,
+                      children: [
+                        Image.asset(
+                          'assets/auth/google-g.png',
+                          width: 17,
+                          height: 17,
+                          excludeFromSemantics: true,
+                        ),
+                        Flexible(
+                          child: Text(googleLabel, textAlign: TextAlign.center),
+                        ),
+                      ],
+                    ),
             ),
             if (isRegister) fieldGap else const Spacer(),
             if (!isRegister)
@@ -541,6 +613,7 @@ class _PasswordStrength extends StatelessWidget {
             const SizedBox(height: 6),
             LinearProgressIndicator(
               value: passed / checks.length,
+              minHeight: 4,
               color: passed == checks.length ? green : dgeGold,
               borderRadius: BorderRadius.circular(4),
               semanticsLabel: 'Password strength',

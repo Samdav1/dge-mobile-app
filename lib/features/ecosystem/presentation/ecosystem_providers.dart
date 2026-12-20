@@ -44,11 +44,22 @@ ecosystemEntriesProvider = FutureProvider.autoDispose
     );
 
 final FutureProviderFamily<List<PostedJob>, JobQuery> postedJobsProvider =
-    FutureProvider.autoDispose.family<List<PostedJob>, JobQuery>(
-      (ref, query) =>
-          ref.watch(ecosystemRepositoryProvider).jobs(_accessToken(ref), query),
-      retry: (_, _) => null,
-    );
+    FutureProvider.autoDispose.family<List<PostedJob>, JobQuery>((
+      ref,
+      query,
+    ) async {
+      final jobs = await ref
+          .watch(ecosystemRepositoryProvider)
+          .jobs(_accessToken(ref), query);
+      final byId = <String, PostedJob>{};
+      for (final job in jobs) {
+        byId.putIfAbsent(job.id, () => job);
+      }
+      return byId.values.toList()..sort((a, b) {
+        final date = b.createdAt.compareTo(a.createdAt);
+        return date != 0 ? date : a.id.compareTo(b.id);
+      });
+    }, retry: (_, _) => null);
 
 final FutureProviderFamily<List<OwnedService>, int> ownedServicesProvider =
     FutureProvider.autoDispose.family<List<OwnedService>, int>(

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 
 import '../domain/ecosystem_repository.dart';
+import 'ecosystem_api_failure.dart';
 import '../domain/job_location.dart';
 
 class ApiEcosystemRepository implements EcosystemRepository {
@@ -35,7 +36,11 @@ class ApiEcosystemRepository implements EcosystemRepository {
       query: {
         'status': 'approved',
         'offset': query.offset,
-        'limit': EcosystemRepository.pageSize,
+        'limit': EcosystemRepository.catalogPageSize + 1,
+        if (query.search.isEmpty &&
+            query.categoryId == null &&
+            query.type == null)
+          'sort_by': 'trending',
         if (query.search.isNotEmpty) 'search': query.search,
         'category_id': ?query.categoryId,
         'type': ?query.type,
@@ -273,7 +278,7 @@ class ApiEcosystemRepository implements EcosystemRepository {
         'The server returned an unexpected response.',
       );
     } on DioException catch (error) {
-      throw _failure(error);
+      throw ecosystemApiFailure(error);
     }
   }
 
@@ -336,7 +341,7 @@ class ApiEcosystemRepository implements EcosystemRepository {
       }
       return _postedJob(data);
     } on DioException catch (error) {
-      throw _failure(error);
+      throw ecosystemApiFailure(error);
     }
   }
 
@@ -425,6 +430,7 @@ class ApiEcosystemRepository implements EcosystemRepository {
               detail.startsWith('No deposit wallet found'))) {
         throw const EcosystemFailure(
           'Fund your wallet to cover the maximum budget or choose cash.',
+          kind: EcosystemFailureKind.validation,
         );
       }
       if (error.response?.statusCode == 403 &&
@@ -432,9 +438,15 @@ class ApiEcosystemRepository implements EcosystemRepository {
           detail.startsWith('KYC verification required')) {
         throw const EcosystemFailure(
           'Verify your identity before posting a job.',
+          kind: EcosystemFailureKind.access,
         );
       }
-      throw _failure(error);
+      throw ecosystemApiFailure(
+        error,
+        checkBeforeRetry:
+            'Your entry may have been saved. '
+            'Check My Jobs → Posted before trying again.',
+      );
     }
   }
 
@@ -459,7 +471,9 @@ class ApiEcosystemRepository implements EcosystemRepository {
         throw const EcosystemFailure('The cover image could not be saved.');
       }
       return path!;
-    } on DioException {
+    } on DioException catch (error) {
+      final failure = ecosystemApiFailure(error);
+      if (failure.kind != EcosystemFailureKind.request) throw failure;
       throw const EcosystemFailure(
         'Could not upload the cover image. Try again.',
       );
@@ -549,16 +563,24 @@ class ApiEcosystemRepository implements EcosystemRepository {
             detail.startsWith('KYC verification required')) {
           throw const EcosystemFailure(
             'Verify your identity before listing a service.',
+            kind: EcosystemFailureKind.access,
           );
         }
         if (detail is String &&
             detail.startsWith('Email verification required')) {
           throw const EcosystemFailure(
             'Verify your email before listing a service.',
+            kind: EcosystemFailureKind.access,
           );
         }
       }
-      throw _failure(error);
+      throw ecosystemApiFailure(
+        error,
+        checkBeforeRetry: original == null
+            ? 'Your entry may have been saved. '
+                  'Check My Jobs → My Services before trying again.'
+            : null,
+      );
     }
   }
 
@@ -566,8 +588,9 @@ class ApiEcosystemRepository implements EcosystemRepository {
     String path,
     String accessToken,
     String method,
-    Object? data,
-  ) async {
+    Object? data, {
+    EcosystemFailure Function(DioException)? mapFailure,
+  }) async {
     try {
       await _dio.request<Object?>(
         path,
@@ -575,7 +598,7 @@ class ApiEcosystemRepository implements EcosystemRepository {
         data: data,
       );
     } on DioException catch (error) {
-      throw _failure(error);
+      throw mapFailure?.call(error) ?? ecosystemApiFailure(error);
     }
   }
 
@@ -597,7 +620,7 @@ class ApiEcosystemRepository implements EcosystemRepository {
     'receiver_id': service.providerId,
     'proposed_price_cents': offer?.cents ?? (service.price * 100).round(),
     if (offer != null && offer.message.isNotEmpty) 'message': offer.message,
-  });
+  }, mapFailure: serviceRequestFailure);
 
   Future<List<Map<String, Object?>>> _get(
     String path,
@@ -617,7 +640,7 @@ class ApiEcosystemRepository implements EcosystemRepository {
       }
       return _maps(body);
     } on DioException catch (error) {
-      throw _failure(error);
+      throw ecosystemApiFailure(error);
     }
   }
 
@@ -629,15 +652,6 @@ class ApiEcosystemRepository implements EcosystemRepository {
     }
     return Options(headers: {'Authorization': 'Bearer $accessToken'});
   }
-
-  EcosystemFailure _failure(DioException error) =>
-      EcosystemFailure(switch (error.response?.statusCode) {
-        401 || 403 => 'Access was denied. Sign in again and retry.',
-        409 => 'This request conflicts with an existing request.',
-        422 => 'The server could not accept these details.',
-        429 => 'Too many requests. Please wait and try again.',
-        _ => 'Could not complete the request. Please try again.',
-      });
 
   List<Map<String, Object?>> _maps(Object? value) => value is List<Object?>
       ? value.whereType<Map<String, Object?>>().toList()

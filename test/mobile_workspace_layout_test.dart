@@ -4,6 +4,7 @@ import 'package:dge_app/features/ecosystem/domain/ecosystem_repository.dart';
 import 'package:dge_app/features/ecosystem/presentation/ecosystem_page.dart';
 import 'package:dge_app/features/ecosystem/presentation/ecosystem_providers.dart';
 import 'package:dge_app/features/ecosystem/presentation/job_contract_drawers.dart';
+import 'package:dge_app/features/ecosystem/presentation/listing_image_field.dart';
 import 'package:dge_app/features/ecosystem/presentation/marketplace_pages.dart';
 import 'package:dge_app/features/ecosystem/presentation/service_category_icon.dart';
 import 'package:dge_app/features/workspace/data/workspace_api.dart';
@@ -11,6 +12,7 @@ import 'package:dge_app/features/workspace/presentation/negotiations_page.dart';
 import 'package:dge_app/features/workspace/presentation/ride_booking.dart';
 import 'package:dge_app/features/workspace/presentation/workspace_ui.dart';
 import 'package:dio/dio.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -44,9 +46,27 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(320, 510));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       addTearDown(tester.view.resetViewInsets);
+      final logo = await rootBundle.load('assets/auth/dge-mark.png');
+      final bytes = logo.buffer.asUint8List(
+        logo.offsetInBytes,
+        logo.lengthInBytes,
+      );
+      final photos = [
+        XFile.fromData(
+          bytes,
+          path: 'service-photo.png',
+          name: 'service-photo.png',
+        ),
+        null,
+        XFile.fromData(bytes, path: 'replacement.png', name: 'replacement.png'),
+      ].iterator;
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            listingImagePickerProvider.overrideWithValue((_) async {
+              photos.moveNext();
+              return photos.current;
+            }),
             categoriesProvider.overrideWith(
               (_) async => [
                 for (var i = 0; i < 10; i++)
@@ -109,7 +129,48 @@ void main() {
       final submit = find.text('Create Service');
       await tester.ensureVisible(submit);
       expect(submit.hitTestable(), findsOneWidget);
-      expect(find.text('Upload image').hitTestable(), findsOneWidget);
+      final upload = find.text('Upload image');
+      expect(upload.hitTestable(), findsOneWidget);
+      await tester.tap(upload);
+      await tester.pumpAndSettle();
+      final preview = find.byWidgetPredicate(
+        (widget) =>
+            widget is Image && widget.semanticLabel == 'Selected service image',
+      );
+      expect(preview, findsOneWidget);
+      expect(tester.getSize(preview).width, 280);
+      expect(find.text('service-photo.png'), findsOneWidget);
+      await tester.runAsync(
+        () => precacheImage(
+          tester.widget<Image>(preview).image,
+          tester.element(preview),
+        ),
+      );
+      await tester.pump();
+      final rendered = find.descendant(
+        of: preview,
+        matching: find.byType(RawImage),
+      );
+      expect(tester.widget<RawImage>(rendered).image, isNotNull);
+
+      final replace = find.text('Replace image');
+      await tester.ensureVisible(replace);
+      await tester.tap(replace);
+      await tester.pumpAndSettle();
+      expect(find.text('service-photo.png'), findsOneWidget);
+      await tester.tap(replace);
+      await tester.pumpAndSettle();
+      expect(find.text('service-photo.png'), findsNothing);
+      expect(find.text('replacement.png'), findsOneWidget);
+      expect(preview, findsOneWidget);
+
+      final remove = find.text('Remove image');
+      await tester.ensureVisible(remove);
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      expect(preview, findsNothing);
+      expect(upload, findsOneWidget);
+      await tester.ensureVisible(submit);
       await tester.tap(submit);
       await tester.pumpAndSettle();
       expect(

@@ -86,7 +86,12 @@ Future<List<WorkspaceRow>> _availableRideDrivers(
           row['is_available'] == true &&
           row['is_booked'] != true)
         if (field(row, 'driver_id') case final id? when seen.add(id)) row,
-  ]..sort((a, b) => _driverDistance(a).compareTo(_driverDistance(b)));
+  ]..sort((a, b) {
+    final distance = _driverDistance(a).compareTo(_driverDistance(b));
+    return distance != 0
+        ? distance
+        : field(a, 'driver_id')!.compareTo(field(b, 'driver_id')!);
+  });
 }
 
 num _driverDistance(WorkspaceRow row) => switch (row['distance_km']) {
@@ -150,7 +155,12 @@ class _RideBookingState extends ConsumerState<RideBooking>
   LatLng? _driversOrigin;
   String? _driver;
   int _step = 0;
-  int _visibleDriverCount = 6;
+  static const _driverPageSize = 6;
+  int _driverOffset = 0;
+  Timer? _viewportDebounce;
+  List<WorkspaceRow>? _filteredSnapshot;
+  String? _filteredVehicle;
+  List<WorkspaceRow> _matchingDrivers = const [];
   int _mapRevision = 0;
   _Stop? _mapStop;
   LatLng _mapCenter = RideMap.defaultCenter;
@@ -206,6 +216,7 @@ class _RideBookingState extends ConsumerState<RideBooking>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _viewportDebounce?.cancel();
     _scroll.dispose();
     super.dispose();
   }
@@ -360,13 +371,15 @@ class _RideBookingState extends ConsumerState<RideBooking>
       _error = null;
     });
     try {
-      final rows = await _availableRideDrivers(api, pickup);
+      final rows = RideMap.configured && _foreground && _step < 2
+          ? await ref.read(_nearbyRidePreview(pickup).future)
+          : await _availableRideDrivers(api, pickup);
       if (!mounted || !identical(api, ref.read(workspaceApiProvider))) return;
       _drivers = rows;
       _driversOrigin = pickup;
       final previousDriver = _driver;
       if (!_hasDriver(rows, previousDriver)) _driver = null;
-      _visibleDriverCount = 6;
+      _driverOffset = 0;
       _offerCents = null;
       _changeStep(1);
       if (previousDriver != null && _driver == null) {
@@ -425,12 +438,18 @@ class _RideBookingState extends ConsumerState<RideBooking>
       rows.any((row) => field(row, 'driver_id') == id && _supportsVehicle(row));
 
   void _onViewportChanged(LatLng point) {
-    if (_step != 0 || _mapStop != null || _stops.containsKey(_Stop.pickup)) {
-      return;
-    }
-    if (const Distance().as(LengthUnit.Meter, _mapCenter, point) >= 400) {
-      setState(() => _mapCenter = point);
-    }
+    _viewportDebounce?.cancel();
+    _viewportDebounce = Timer(const Duration(milliseconds: 350), () {
+      if (!_foreground ||
+          _step != 0 ||
+          _mapStop != null ||
+          _stops.containsKey(_Stop.pickup)) {
+        return;
+      }
+      if (const Distance().as(LengthUnit.Meter, _mapCenter, point) >= 400) {
+        setState(() => _mapCenter = point);
+      }
+    });
   }
 
   void _reviewDrivers(List<WorkspaceRow> rows) {
@@ -562,6 +581,7 @@ class _RideBookingState extends ConsumerState<RideBooking>
                   ? null
                   : (_) => setState(() {
                       _vehicle = entry.key;
+                      _driverOffset = 0;
                       _driver = null;
                       _offerCents = null;
                     }),
@@ -578,12 +598,15 @@ class _RideBookingState extends ConsumerState<RideBooking>
     required WidgetRef dataRef,
   }) {
     final id = field(driver, 'driver_id');
-    final vehicle = id == null || field(driver, 'plate_number') != null
+    final selected = id == _driver;
+    final vehicle =
+        id == null ||
+            (selectable && !selected) ||
+            field(driver, 'plate_number') != null
         ? null
         : dataRef.watch(rideVehicleProvider(id)).value;
     final name = field(driver, 'driver_name') ?? 'Driver';
     final distance = _driverDistance(driver);
-    final selected = id == _driver;
     final rating = driver['rating'];
     final assignedPlate = field(driver, 'plate_number');
     final registeredPlate = field(vehicle, 'plate_number');
@@ -651,7 +674,17 @@ class _RideBookingState extends ConsumerState<RideBooking>
     final driverRows = previewOrigin == null
         ? _drivers
         : preview?.value ?? _matchingSnapshot(previewOrigin);
-    final matching = driverRows.where(_supportsVehicle).toList();
+    if (!identical(_filteredSnapshot, driverRows) ||
+        _filteredVehicle != _vehicle) {
+      _filteredSnapshot = driverRows;
+      _filteredVehicle = _vehicle;
+      _matchingDrivers = driverRows.where(_supportsVehicle).toList();
+    }
+    final matching = _matchingDrivers;
+    final lastOffset = matching.isEmpty
+        ? 0
+        : ((matching.length - 1) ~/ _driverPageSize) * _driverPageSize;
+    final offset = _driverOffset.clamp(0, lastOffset);
     final selected = matching
         .where((row) => field(row, 'driver_id') == _driver)
         .firstOrNull;
@@ -876,9 +909,8 @@ class _RideBookingState extends ConsumerState<RideBooking>
                                   'for this vehicle.',
                                 ),
                               ),
-                            for (final driver in matching.take(
-                              _visibleDriverCount,
-                            ))
+                            for (final driver
+                                in matching.skip(offset).take(_driverPageSize))
                               Padding(
                                 padding: const EdgeInsets.only(bottom: 8),
                                 child: _driverTile(
@@ -887,11 +919,29 @@ class _RideBookingState extends ConsumerState<RideBooking>
                                   dataRef: ref,
                                 ),
                               ),
-                            if (matching.length > _visibleDriverCount)
-                              TextButton(
-                                onPressed: () =>
-                                    setState(() => _visibleDriverCount += 6),
-                                child: const Text('Show more drivers'),
+                            if (offset > 0 ||
+                                matching.length > offset + _driverPageSize)
+                              OverflowBar(
+                                alignment: MainAxisAlignment.center,
+                                children: [
+                                  if (offset > 0)
+                                    TextButton(
+                                      onPressed: () => setState(
+                                        () => _driverOffset =
+                                            offset - _driverPageSize,
+                                      ),
+                                      child: const Text('Previous drivers'),
+                                    ),
+                                  if (matching.length >
+                                      offset + _driverPageSize)
+                                    TextButton(
+                                      onPressed: () => setState(
+                                        () => _driverOffset =
+                                            offset + _driverPageSize,
+                                      ),
+                                      child: const Text('Show more drivers'),
+                                    ),
+                                ],
                               ),
                             if (_driver != null)
                               TextButton(
@@ -1301,7 +1351,7 @@ class _ChooseRidePlaceState extends State<_ChooseRidePlace> {
             onTap: _locating || _selecting ? null : _previewPickup,
           ),
       if (_gpsError case final error?) Text(error),
-      if (_searching || _selecting) const LinearProgressIndicator(minHeight: 2),
+      if (_searching || _selecting) const LinearProgressIndicator(),
       if (_status case final status?)
         Padding(
           padding: const EdgeInsets.all(8),

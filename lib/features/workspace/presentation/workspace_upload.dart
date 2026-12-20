@@ -12,6 +12,12 @@ enum WorkspaceUploadKind { identity, portfolio, vehicle, license, avatar }
 
 enum PortfolioMediaKind { photo, video }
 
+final workspaceUploadPickerProvider =
+    Provider<Future<XFile?> Function(List<XTypeGroup>)>(
+      (_) =>
+          (groups) => openFile(acceptedTypeGroups: groups),
+    );
+
 class WorkspaceUpload extends ConsumerStatefulWidget {
   const WorkspaceUpload({
     required this.kind,
@@ -41,9 +47,12 @@ class _WorkspaceUploadState extends ConsumerState<WorkspaceUpload> {
   XFile? _file;
   bool _picking = false;
   bool _sending = false;
+  bool _uploaded = false;
+  int? _progress;
   String? _error;
 
   bool get _identity => widget.kind == WorkspaceUploadKind.identity;
+  bool get _portfolio => widget.kind == WorkspaceUploadKind.portfolio;
 
   String get _title => switch (widget.kind) {
     WorkspaceUploadKind.identity => 'Submit Identity Document',
@@ -66,32 +75,29 @@ class _WorkspaceUploadState extends ConsumerState<WorkspaceUpload> {
     });
     final portfolio = widget.kind == WorkspaceUploadKind.portfolio;
     try {
-      final file = await openFile(
-        acceptedTypeGroups: [
-          if (widget.portfolioMediaKind != PortfolioMediaKind.video)
-            const XTypeGroup(
-              label: 'Images',
-              extensions: ['jpg', 'jpeg', 'png'],
-              uniformTypeIdentifiers: ['public.jpeg', 'public.png'],
-            ),
-          if (_identity)
-            const XTypeGroup(
-              label: 'PDF',
-              extensions: ['pdf'],
-              uniformTypeIdentifiers: ['com.adobe.pdf'],
-            ),
-          if (portfolio &&
-              widget.portfolioMediaKind != PortfolioMediaKind.photo)
-            const XTypeGroup(
-              label: 'Video',
-              extensions: ['mp4', 'mov'],
-              uniformTypeIdentifiers: [
-                'public.mpeg-4',
-                'com.apple.quicktime-movie',
-              ],
-            ),
-        ],
-      );
+      final file = await ref.read(workspaceUploadPickerProvider)([
+        if (widget.portfolioMediaKind != PortfolioMediaKind.video)
+          const XTypeGroup(
+            label: 'Images',
+            extensions: ['jpg', 'jpeg', 'png'],
+            uniformTypeIdentifiers: ['public.jpeg', 'public.png'],
+          ),
+        if (_identity)
+          const XTypeGroup(
+            label: 'PDF',
+            extensions: ['pdf'],
+            uniformTypeIdentifiers: ['com.adobe.pdf'],
+          ),
+        if (portfolio && widget.portfolioMediaKind != PortfolioMediaKind.photo)
+          const XTypeGroup(
+            label: 'Video',
+            extensions: ['mp4', 'mov'],
+            uniformTypeIdentifiers: [
+              'public.mpeg-4',
+              'com.apple.quicktime-movie',
+            ],
+          ),
+      ]);
       if (mounted && file != null) setState(() => _file = file);
     } on Exception {
       if (mounted) setState(() => _error = 'Could not open the file picker.');
@@ -113,6 +119,7 @@ class _WorkspaceUploadState extends ConsumerState<WorkspaceUpload> {
     }
     setState(() {
       _sending = true;
+      _progress = null;
       _error = null;
     });
     try {
@@ -174,8 +181,22 @@ class _WorkspaceUploadState extends ConsumerState<WorkspaceUpload> {
             fields: _identity
                 ? {'id_type': type!, 'id_value': number}
                 : const {},
+            onSendProgress: !_portfolio
+                ? null
+                : (sent, total) {
+                    if (!mounted || !_sending || total <= 0) return;
+                    final progress = (sent * 100 ~/ total).clamp(0, 100);
+                    if (progress != _progress) {
+                      setState(() => _progress = progress);
+                    }
+                  },
           );
-      if (mounted) Navigator.pop(context, true);
+      if (!mounted) return;
+      if (_portfolio) {
+        setState(() => _uploaded = true);
+      } else {
+        Navigator.pop(context, true);
+      }
     } on WorkspaceFailure catch (error) {
       if (mounted) setState(() => _error = error.message);
     } on Exception {
@@ -189,46 +210,86 @@ class _WorkspaceUploadState extends ConsumerState<WorkspaceUpload> {
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: !_sending,
+    canPop: !_sending && !_uploaded,
     child: WorkspaceDrawer(
       title: _title,
-      children: [
-        if (_identity) ...[
-          DropdownButtonFormField<String>(
-            initialValue: _type,
-            decoration: dgeSelectDecoration(context, label: 'Document type'),
-            items: [
-              for (final entry in _documentTypes.entries)
-                DropdownMenuItem(value: entry.key, child: Text(entry.value)),
+      closeEnabled: !_sending && !_uploaded,
+      children: _uploaded
+          ? [
+              const ListTile(
+                leading: Icon(Icons.check_circle_outline),
+                title: Text('Upload complete'),
+                subtitle: Text('Your file was added to your portfolio.'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Done'),
+              ),
+            ]
+          : [
+              if (_identity) ...[
+                DropdownButtonFormField<String>(
+                  initialValue: _type,
+                  decoration: dgeSelectDecoration(
+                    context,
+                    label: 'Document type',
+                  ),
+                  items: [
+                    for (final entry in _documentTypes.entries)
+                      DropdownMenuItem(
+                        value: entry.key,
+                        child: Text(entry.value),
+                      ),
+                  ],
+                  onChanged: _sending
+                      ? null
+                      : (value) => setState(() => _type = value),
+                ),
+                DgeInput(
+                  label: 'Document number',
+                  controller: _number,
+                  enabled: !_sending,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                ),
+              ],
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: _sending || _picking ? null : _pick,
+                icon: const Icon(Icons.attach_file),
+                label: Text(
+                  _file == null ? 'Choose File' : 'Replace Selected File',
+                ),
+              ),
+              if (_file case final file?)
+                Text(file.name, overflow: TextOverflow.ellipsis),
+              if (_portfolio && _sending) ...[
+                const SizedBox(height: 12),
+                Text(switch (_progress) {
+                  null => 'Preparing upload…',
+                  100 => 'Finishing upload…',
+                  final progress => 'Uploading… $progress%',
+                }),
+                const SizedBox(height: 6),
+                LinearProgressIndicator(
+                  value: _progress == null || _progress == 100
+                      ? null
+                      : _progress! / 100,
+                  semanticsLabel: 'Portfolio upload progress',
+                ),
+                const SizedBox(height: 10),
+              ],
+              if (_error case final error?)
+                Semantics(liveRegion: true, child: Text(error)),
+              FilledButton(
+                style: goldLoadingStyle(loading: _sending),
+                onPressed: _sending || _picking ? null : _submit,
+                child: ButtonLoadingLabel(
+                  loading: _sending,
+                  label: 'Submit File',
+                ),
+              ),
             ],
-            onChanged: _sending
-                ? null
-                : (value) => setState(() => _type = value),
-          ),
-          DgeInput(
-            label: 'Document number',
-            controller: _number,
-            enabled: !_sending,
-            autocorrect: false,
-            enableSuggestions: false,
-          ),
-        ],
-        const SizedBox(height: 12),
-        OutlinedButton.icon(
-          onPressed: _sending || _picking ? null : _pick,
-          icon: const Icon(Icons.attach_file),
-          label: Text(_file == null ? 'Choose File' : 'Replace Selected File'),
-        ),
-        if (_file case final file?)
-          Text(file.name, overflow: TextOverflow.ellipsis),
-        if (_error case final error?)
-          Semantics(liveRegion: true, child: Text(error)),
-        FilledButton(
-          style: goldLoadingStyle(loading: _sending),
-          onPressed: _sending || _picking ? null : _submit,
-          child: ButtonLoadingLabel(loading: _sending, label: 'Submit File'),
-        ),
-      ],
     ),
   );
 }

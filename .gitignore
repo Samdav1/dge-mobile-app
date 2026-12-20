@@ -68,3 +68,4 @@ app.*.map.json
 
 # Local Google Maps SDK credential for iOS
 /ios/Flutter/GoogleMaps.local.xcconfig
+/ios/Flutter/GoogleAuth.local.xcconfig

@@ -11,6 +11,7 @@ import 'package:dge_app/features/workspace/presentation/workspace_ui.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
@@ -114,6 +115,7 @@ void main() {
     tester,
   ) async {
     final requests = <RequestOptions>[];
+    var profileReads = 0;
     final placesDio = Dio();
     addTearDown(placesDio.close);
     final dio = Dio(BaseOptions(baseUrl: 'https://example.test/v1/'));
@@ -122,6 +124,7 @@ void main() {
       InterceptorsWrapper(
         onRequest: (options, handler) {
           if (options.uri.path.endsWith('/public-profile')) {
+            profileReads++;
             handler.resolve(
               Response<Object?>(
                 requestOptions: options,
@@ -144,6 +147,7 @@ void main() {
                         'latitude': 6.53,
                         'longitude': 3.42,
                         'car_name': 'City Van',
+                        'distance_km': .3,
                         'supported_vehicles': ['van'],
                         'is_online': true,
                         'is_available': true,
@@ -159,6 +163,16 @@ void main() {
                         'is_available': true,
                         'is_booked': true,
                       },
+                      for (var i = 0; i < 80; i++)
+                        {
+                          'driver_id': 'extra-$i',
+                          'driver_name': 'Extra driver $i',
+                          'distance_km': 1 + i / 100,
+                          'supported_vehicles': ['van'],
+                          'is_online': true,
+                          'is_available': true,
+                          'is_booked': false,
+                        },
                     ]
                   : {'id': 'trip-1'},
             ),
@@ -208,14 +222,40 @@ void main() {
       'include_all': false,
       'radius': 5,
     });
-    expect(find.text('Registered plate LSD-482-KJ · Silver'), findsOneWidget);
+    expect(find.text('Registered plate LSD-482-KJ · Silver'), findsNothing);
     expect(
       tester.widget<RideMap>(find.byType(RideMap)).nearbyDrivers.single.id,
       'driver-1',
     );
-    await tester.tap(find.byTooltip('Test Driver'));
+    expect(profileReads, 0);
+    expect(find.text('Test Driver'), findsOneWidget);
+    expect(find.text('Extra driver 5'), findsNothing);
+    final more = find.text('Show more drivers');
+    await tester.ensureVisible(more);
+    await tester.pumpAndSettle();
+    await tester.tap(more.hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('Extra driver 5'), findsOneWidget);
+    expect(find.text('Extra driver 11'), findsNothing);
+    expect(profileReads, 0);
+    final driverList = tester.widget<ListView>(
+      find.ancestor(
+        of: find.text('Extra driver 5'),
+        matching: find.byType(ListView),
+      ),
+    );
+    driverList.controller!.jumpTo(0);
+    await tester.pumpAndSettle();
+    final marker = find.byTooltip('Test Driver');
+    final markerImage = tester.widget<Image>(
+      find.descendant(of: marker, matching: find.byType(Image)),
+    );
+    expect(markerImage.image, const AssetImage('assets/rides/car_marker.png'));
+    await tester.tap(marker);
     await tester.pumpAndSettle();
     expect(find.text('Nearby Driver'), findsOneWidget);
+    expect(profileReads, 1);
+    expect(find.text('Registered plate LSD-482-KJ · Silver'), findsOneWidget);
     expect(find.text('Estimated fare'), findsOneWidget);
     await tester.tap(find.text('Select & Review Ride'));
     await tester.pumpAndSettle();
@@ -399,6 +439,104 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('rider must submit and can retry feedback after completion', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final dio = Dio(BaseOptions(baseUrl: 'https://example.test/'));
+    addTearDown(dio.close);
+    const trip = {
+      'id': 'feedback-trip',
+      'rider_id': 'rider',
+      'driver_id': 'car',
+      'driver_user_id': 'driver',
+      'driver_name': 'Rehack',
+      'status': 'in_progress',
+      'pickup_address': 'Ikeja',
+      'dropoff_address': 'Maryland',
+    };
+    var completed = false;
+    final reviews = <Object?>[];
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (request, handler) {
+          if (request.path == 'drivers/trips/feedback-trip/review') {
+            reviews.add(request.data);
+            if (reviews.length == 1) {
+              handler.reject(
+                DioException.badResponse(
+                  statusCode: 500,
+                  requestOptions: request,
+                  response: Response(requestOptions: request, statusCode: 500),
+                ),
+              );
+              return;
+            }
+          }
+          final body = switch (request.path) {
+            'users/me' => {'id': 'rider'},
+            'drivers/trips/active' => completed ? null : trip,
+            'drivers/trips/feedback-trip' => {
+              ...trip,
+              'status': 'completed',
+              'final_fare': 2500,
+            },
+            'drivers/trips/feedback-trip/review' => {'status': 'success'},
+            _ => throw StateError(request.path),
+          };
+          handler.resolve(Response(requestOptions: request, data: body));
+        },
+      ),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceApiProvider.overrideWithValue(WorkspaceApi(dio, 'token')),
+        ],
+        child: const MaterialApp(home: RidesPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final details = find.text('View Trip Details');
+    await tester.ensureVisible(details);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
+    completed = true;
+    await tester.pump(const Duration(seconds: 8));
+    await tester.pumpAndSettle();
+    final submit = find.widgetWithText(FilledButton, 'Submit Feedback');
+    expect(find.text('Trip Completed'), findsOneWidget);
+    expect(find.text('Final fare · ₦2,500.00'), findsOneWidget);
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(submit, findsOneWidget);
+    final stars = find.byTooltip('5 stars');
+    await tester.ensureVisible(stars);
+    await tester.tap(stars);
+    await tester.pump();
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    final input = find.byType(TextField);
+    await tester.ensureVisible(input);
+    await tester.enterText(input, '  A smooth ride.  ');
+    await tester.pump();
+    expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+    expect(reviews, hasLength(1));
+    expect(
+      find.text('Could not complete the request. Try again.'),
+      findsOneWidget,
+    );
+    expect(find.text('Excellent'), findsOneWidget);
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+    expect(reviews, List.filled(2, {'rating': 5, 'comment': 'A smooth ride.'}));
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.text('Thanks for sharing your feedback.'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   test('measures progress along a road route and ignores distant fixes', () {
     const route = [LatLng(6.6, 3.35), LatLng(6.6, 3.36), LatLng(6.6, 3.37)];

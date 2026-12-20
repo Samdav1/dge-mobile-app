@@ -8,12 +8,14 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/widgets/dge_app_bar.dart';
 import '../data/ride_directions.dart';
+import '../data/ride_feedback.dart';
 import '../data/workspace_api.dart';
 import '../data/ride_tracking.dart';
 import '../data/ride_socket.dart';
 import '../../auth/presentation/auth_controller.dart';
 import 'ride_map.dart';
 import 'ride_directions_drawer.dart';
+import 'ride_feedback_drawer.dart';
 import 'driver_location_control.dart';
 import '../data/driver_location.dart';
 import '../data/incoming_ride.dart';
@@ -25,6 +27,18 @@ import 'ride_booking.dart';
 import 'ride_history.dart';
 import 'ride_ui.dart';
 
+final FutureProvider<String?> _rideViewer = FutureProvider.autoDispose<String?>(
+  (ref) async {
+    final viewer = field(
+      await ref.watch(workspaceApiProvider).read('users/me'),
+      'id',
+    );
+    if (ref.mounted && viewer != null) ref.keepAlive();
+    return viewer;
+  },
+  retry: (_, _) => null,
+);
+
 final FutureProvider<
   ({WorkspaceRow? trip, String? user, DriverPosition? driver})
 >
@@ -34,9 +48,9 @@ _activeTrip =
     >((ref) async {
       final api = ref.watch(workspaceApiProvider);
       final trip = await api.readOptional('drivers/trips/active');
-      final user = trip == null
+      final user = trip == null || !ref.mounted
           ? null
-          : field(await api.read('users/me'), 'id');
+          : await ref.watch(_rideViewer.future);
       DriverPosition? driver;
       if (trip != null) {
         try {
@@ -91,6 +105,9 @@ class _RidesPageState extends ConsumerState<RidesPage> {
     DriverPosition position,
   })?
   _live;
+  Timer? _locationUpdate;
+  RideSocketEvent? _latestLocation;
+  final _readingOutcomes = <(WorkspaceApi, String)>{};
 
   bool _showDriverMode = false;
   final _localDriver =
@@ -102,37 +119,54 @@ class _RidesPageState extends ConsumerState<RidesPage> {
   final _shownOutcomes = <(String, String)>{};
   bool _detailsOpen = false;
   bool _outcomeOpen = false;
-  WorkspaceRow? _pendingOutcome;
-  WorkspaceApi? _outcomeApi;
+  ({WorkspaceRow trip, WorkspaceApi api, bool rider})? _pendingOutcome;
 
   Future<void> _showTripDetails(String id) async {
     if (_detailsOpen) return;
     final api = ref.read(workspaceApiProvider);
+    final viewer = ref.read(_activeTrip).value?.user;
     _detailsOpen = true;
     try {
       final result = await showRideDrawer<WorkspaceRow>(
         context,
         _RideStageDrawer(tripId: id),
       );
-      if (mounted && result != null) _queueOutcome(result, api);
+      if (mounted && result != null) _queueOutcome(result, api, viewer);
     } finally {
       _detailsOpen = false;
       if (mounted) unawaited(_showOutcome());
     }
   }
 
-  Future<void> _readOutcome(String id, WorkspaceApi api) async {
+  Future<void> _readOutcome(String id, WorkspaceApi api, String? viewer) async {
+    final key = (api, id);
+    if (_shownOutcomes.contains((id, 'completed')) ||
+        !_readingOutcomes.add(key)) {
+      return;
+    }
     try {
       final trip = await api.readOptional(
         'drivers/trips/${Uri.encodeComponent(id)}',
       );
-      if (mounted && trip != null) _queueOutcome(trip, api);
+      if (!mounted ||
+          trip == null ||
+          !identical(api, ref.read(workspaceApiProvider))) {
+        return;
+      }
+      final currentViewer =
+          viewer ??
+          (trip['status'] == 'completed'
+              ? await ref.read(_rideViewer.future)
+              : null);
+      if (mounted) _queueOutcome(trip, api, currentViewer);
     } on WorkspaceFailure {
       // A ride can disappear after switching accounts or going offline.
+    } finally {
+      _readingOutcomes.remove(key);
     }
   }
 
-  void _queueOutcome(WorkspaceRow trip, WorkspaceApi api) {
+  void _queueOutcome(WorkspaceRow trip, WorkspaceApi api, String? viewer) {
     final id = field(trip, 'id');
     final status = field(trip, 'status');
     if (!identical(api, ref.read(workspaceApiProvider)) ||
@@ -147,21 +181,53 @@ class _RidesPageState extends ConsumerState<RidesPage> {
         !_shownOutcomes.add((id, status))) {
       return;
     }
-    _pendingOutcome = trip;
-    _outcomeApi = api;
+    if (_pendingOutcome?.trip['status'] == 'completed' &&
+        status == 'accepted') {
+      return;
+    }
+    _pendingOutcome = (
+      trip: trip,
+      api: api,
+      rider: viewer != null && viewer == field(trip, 'rider_id'),
+    );
     unawaited(_showOutcome());
   }
 
   Future<void> _showOutcome() async {
     if (!mounted || _detailsOpen || _outcomeOpen) return;
-    final trip = _pendingOutcome;
-    if (trip == null) return;
+    final outcome = _pendingOutcome;
+    if (outcome == null || ModalRoute.of(context)?.isCurrent != true) return;
     _pendingOutcome = null;
-    if (!identical(_outcomeApi, ref.read(workspaceApiProvider))) return;
-    if (ModalRoute.of(context)?.isCurrent != true) return;
+    final (:trip, :api, :rider) = outcome;
+    if (!identical(api, ref.read(workspaceApiProvider))) return;
     _outcomeOpen = true;
     try {
-      await showRideDrawer<void>(context, _RideOutcomeDrawer(trip: trip));
+      final id = field(trip, 'id');
+      final needsFeedback =
+          rider &&
+          trip['status'] == 'completed' &&
+          id != null &&
+          !await ref.read(rideFeedbackProvider).reviewed(id);
+      if (!mounted || !identical(api, ref.read(workspaceApiProvider))) return;
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        _pendingOutcome ??= outcome;
+        return;
+      }
+      if (needsFeedback) {
+        final saved = await showRideFeedback(
+          context,
+          api: api,
+          trip: trip,
+          requiredAfterTrip: true,
+        );
+        if (mounted && saved == true) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Thanks for sharing your feedback.')),
+          );
+        }
+      } else {
+        await showRideDrawer<void>(context, _RideOutcomeDrawer(trip: trip));
+      }
     } finally {
       _outcomeOpen = false;
       if (mounted) unawaited(_showOutcome());
@@ -170,6 +236,7 @@ class _RidesPageState extends ConsumerState<RidesPage> {
 
   @override
   void dispose() {
+    _locationUpdate?.cancel();
     _localDriver.dispose();
     super.dispose();
   }
@@ -230,17 +297,27 @@ class _RidesPageState extends ConsumerState<RidesPage> {
 
   WorkspaceRow? _incoming;
   WorkspaceApi? _incomingSession;
-  final _loadingIncoming = <String>{};
-  int _incomingGeneration = 0;
+  (WorkspaceApi, String)? _loadingIncoming;
+  (WorkspaceApi, String)? _queuedIncoming;
+  bool _incomingWithdrawn = false;
 
   Future<void> _readIncoming(String id) async {
-    if (!_loadingIncoming.add(id)) return;
     final api = ref.read(workspaceApiProvider);
-    final generation = ++_incomingGeneration;
+    final key = (api, id);
+    if (key == _loadingIncoming ||
+        (identical(api, _incomingSession) && field(_incoming, 'id') == id)) {
+      return;
+    }
+    if (_loadingIncoming != null) {
+      _queuedIncoming = key;
+      return;
+    }
+    _loadingIncoming = key;
+    _incomingWithdrawn = false;
     try {
       final request = await readAssignedRideRequest(api, id);
       if (!mounted ||
-          generation != _incomingGeneration ||
+          _incomingWithdrawn ||
           !identical(ref.read(workspaceApiProvider), api)) {
         return;
       }
@@ -250,9 +327,16 @@ class _RidesPageState extends ConsumerState<RidesPage> {
       });
       ref.invalidate(_activeTrip);
     } on WorkspaceFailure {
-      // Ignore sockets for requests this account cannot act on.
+      // Ignore requests this account cannot act on.
     } finally {
-      _loadingIncoming.remove(id);
+      _loadingIncoming = null;
+      final next = _queuedIncoming;
+      _queuedIncoming = null;
+      if (mounted &&
+          next != null &&
+          identical(next.$1, ref.read(workspaceApiProvider))) {
+        unawaited(_readIncoming(next.$2));
+      }
     }
   }
 
@@ -275,7 +359,7 @@ class _RidesPageState extends ConsumerState<RidesPage> {
         setState(() => _incoming = null);
       }
       if (result == IncomingRideResult.declined) {
-        _queueOutcome({...request, 'status': 'cancelled'}, api);
+        _queueOutcome({...request, 'status': 'cancelled'}, api, null);
       } else {
         final message = result == IncomingRideResult.accepted
             ? 'Ride accepted. Head to the pickup.'
@@ -307,7 +391,8 @@ class _RidesPageState extends ConsumerState<RidesPage> {
       'ride_request_timeout',
       'ride_completed',
     }.contains(event.type)) {
-      if (_loadingIncoming.contains(event.tripId)) _incomingGeneration++;
+      if (_loadingIncoming?.$2 == event.tripId) _incomingWithdrawn = true;
+      if (_queuedIncoming?.$2 == event.tripId) _queuedIncoming = null;
       if (event.tripId != null && event.tripId == field(_incoming, 'id')) {
         setState(() => _incoming = null);
       }
@@ -332,28 +417,55 @@ class _RidesPageState extends ConsumerState<RidesPage> {
       setState(() => _counter = null);
     }
     if (event.position == null) {
+      if (event.tripId case final tripId? when event.type == 'ride_completed') {
+        unawaited(
+          _readOutcome(tripId, ref.read(workspaceApiProvider), active?.user),
+        );
+      }
       if ((id != null && (event.tripId == null || event.tripId == id)) ||
           (id == null && event.type == 'ride_accepted')) {
         ref.invalidate(_activeTrip);
       }
       return;
     }
-    if (trip == null || id == null) return;
-    final position = positionForRide(event, trip, active?.user);
-    if (position == null) return;
-    final driverId = field(trip, 'driver_id');
-    setState(
-      () => _live = (
-        tripId: id,
-        driverId: driverId,
-        viewerId: active?.user,
-        position: position,
-      ),
-    );
+    if (trip == null || positionForRide(event, trip, active?.user) == null) {
+      return;
+    }
+    _latestLocation = event;
+    final api = ref.read(workspaceApiProvider);
+    _locationUpdate ??= Timer(const Duration(milliseconds: 500), () {
+      _locationUpdate = null;
+      final latest = _latestLocation;
+      _latestLocation = null;
+      if (!mounted ||
+          latest == null ||
+          !identical(api, ref.read(workspaceApiProvider))) {
+        return;
+      }
+      final current = ref.read(_activeTrip).value;
+      final currentTrip = current?.trip;
+      final currentId = field(currentTrip, 'id');
+      if (currentTrip == null || currentId == null) return;
+      final position = positionForRide(latest, currentTrip, current?.user);
+      if (position == null) return;
+      setState(
+        () => _live = (
+          tripId: currentId,
+          driverId: field(currentTrip, 'driver_id'),
+          viewerId: current?.user,
+          position: position,
+        ),
+      );
+    });
   }
 
   @override
   Widget build(BuildContext context) {
+    if (ModalRoute.of(context)?.isCurrent == true && _pendingOutcome != null) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => unawaited(_showOutcome()),
+      );
+    }
     ref.listen(_rideSocket, (_, state) {
       if (state case AsyncData(:final value)) _onSocketEvent(value);
     });
@@ -364,16 +476,16 @@ class _RidesPageState extends ConsumerState<RidesPage> {
       final newTrip = next.value?.trip;
       final api = ref.read(workspaceApiProvider);
       if (oldId != null && oldId != field(newTrip, 'id')) {
-        unawaited(_readOutcome(oldId, api));
+        unawaited(_readOutcome(oldId, api, previous?.value?.user));
       } else if (newTrip != null) {
         final rider = field(newTrip, 'rider_id');
         if (rider != null &&
             next.value?.user == rider &&
             field(oldTrip, 'status') == 'pending' &&
             const {'active', 'en_route'}.contains(field(newTrip, 'status'))) {
-          _queueOutcome({...newTrip, 'status': 'accepted'}, api);
+          _queueOutcome({...newTrip, 'status': 'accepted'}, api, rider);
         } else {
-          _queueOutcome(newTrip, api);
+          _queueOutcome(newTrip, api, next.value?.user);
         }
       }
     });
@@ -825,7 +937,6 @@ class _RideOverview extends ConsumerWidget {
             const SizedBox(height: 10),
             const LinearProgressIndicator(
               color: dgeGold,
-              minHeight: 2,
               semanticsLabel: 'Waiting for driver response',
             ),
             const SizedBox(height: 12),
@@ -1061,9 +1172,16 @@ class _RideStageDrawerState extends ConsumerState<_RideStageDrawer> {
   @override
   Widget build(BuildContext context) {
     ref.listen(_activeTrip, (_, next) {
-      if (_busy ||
-          next is! AsyncData ||
-          field(next.value?.trip, 'id') == widget.tripId) {
+      if (_busy || next is! AsyncData) {
+        return;
+      }
+      final trip = next.value?.trip;
+      if (field(trip, 'id') == widget.tripId &&
+          !const {
+            'completed',
+            'cancelled',
+            'canceled',
+          }.contains(field(trip, 'status'))) {
         return;
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1080,7 +1198,7 @@ class _RideStageDrawerState extends ConsumerState<_RideStageDrawer> {
         title: 'Ride Details',
         children: [
           if (active.isLoading)
-            const LinearProgressIndicator(color: dgeGold, minHeight: 2)
+            const LinearProgressIndicator(color: dgeGold)
           else if (active.hasError)
             WorkspaceError(active.error!, () => ref.invalidate(_activeTrip))
           else

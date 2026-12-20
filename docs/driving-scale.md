@@ -1,0 +1,25 @@
+# Scaling DGE Driving
+
+## Flutter implementation
+
+| Technique | Implementation and effect |
+| --- | --- |
+| Bound driver rendering | The driver list displays six results per page and replaces the current page on navigation. The map still displays up to 12 cars. Results are deduplicated by driver ID and ordered by distance, then ID. The screen reuses the vehicle-filtered list until the result snapshot or selected vehicle changes. |
+| Fetch details on interest | Cards use the fields already returned by nearby discovery. Missing plate and vehicle details are fetched only when the rider selects or opens a driver. This removes the extra profile request for every card in the list. |
+| Coalesce nearby lookups | A map pan waits 350 ms after the last camera update and changes the query origin only after 400 metres of movement. The booking action shares the current pickup lookup with the map preview. Preview polling stays scoped to foreground booking, with 12 seconds between a completed request and the next refresh. |
+| Bound incoming lookups | The driver screen verifies one incoming offer at a time and keeps the newest waiting ID. Repeated events for the current lookup or displayed offer are ignored. A terminal event withdraws the matching lookup or waiting entry. The app still validates assignment and pending status against the API, and rechecks before accepting, declining or countering. |
+| Reduce live tracking work | The mobile socket listens for authenticated personal events. It no longer joins the global room receiving general driver pings, which this screen previously discarded. The map applies the newest matching trip location in each 500 ms update window. Active trip polling remains available as a fallback, and it reuses the viewer identity for the signed-in session. Concurrent reads for the same terminal trip are coalesced. |
+
+This client keeps the driver selection and incoming offer displays bounded. It still receives the legacy nearby response in full. The incoming waiting slot is deliberately bounded and does not constitute an offer inbox. The current backend exposes a single active or pending trip for recovery. Reliable simultaneous offers and replay after reconnect need a server-side feed.
+
+## Backend changes
+
+1. **Geospatial discovery.** The current nearby route scans driver profiles and active trips, then performs per-driver reads for location, profile, ratings and vehicles. Query an index of recently seen available drivers first, using a bounded geospatial search in Redis or PostGIS. Filter by supported vehicle, market and availability, and batch-enrich only the nearest candidates. Set maximum radius and result limits. Expire stale location and availability entries. Send the matched vehicle's display fields in the summary and use a continuation token if riders need more results.
+2. **Reliable dispatch under concurrency.** Store each offer with a trip ID, intended driver ID, status, version and expiry. Claim the driver and transition the trip atomically. Enforce at most one conflicting active assignment per driver and rider as dictated by the booking rules. Support idempotency keys for ride requests, acceptance, completion and wallet mutations. Repeated or late actions should return the authoritative state. Back expiry with a durable worker so offers expire even if an API process restarts.
+3. **Offer inbox and reconnect recovery.** Return active offers ordered by expiry or dispatch sequence with a bounded page size. Send versioned events to authorized users and trip rooms. Include an event ID or resume cursor. When a client reconnects or detects a gap, let it reconcile against the authoritative offer list and active trip. Route rider and driver notifications using user IDs consistently. Keep request expiry authoritative on the server.
+4. **Scope tracking fan-out.** Send active trip positions only to trip participants. For public discovery, use bounded area snapshots or subscriptions keyed by map region and vehicle instead of a country-wide stream. Coalesce frequent positions and prioritize trip transitions over replaceable location updates. Include a server timestamp and sequence so reconnects and late updates cannot move a marker backward.
+5. **Page trip history.** The current rider and driver history endpoints cap recent results and accept a limit without a continuation cursor. Expose cursor-based history per role, sorted by creation time and trip ID. Keep receipts and review submissions on trip-specific paths.
+
+## Capacity verification
+
+Seed realistic city hotspots, many offline drivers, concurrent trips and heavy historical data. Measure discovery p95/p99 latency, database query count, Redis operations, payload size, active socket volume and first usable render on a lower-end Android device. Simulate simultaneous rider requests for the same driver, duplicate accepts, delayed and out-of-order events, worker restarts and reconnects. Confirm only one assignment and settlement succeeds, expired offers cannot be accepted, and the latest authorized trip state is recovered. Validate capacity under expected peak traffic before rollout.

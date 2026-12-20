@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/widgets/dge_app_bar.dart';
+import 'notification_center.dart';
 
 bool settingsDark(BuildContext context) =>
     Theme.of(context).brightness == Brightness.dark;
@@ -143,11 +144,7 @@ class SettingsScaffold extends StatelessWidget {
             ),
             actions: [
               if (onNotifications != null)
-                IconButton(
-                  tooltip: 'Notifications',
-                  icon: const Icon(Icons.notifications_outlined),
-                  onPressed: onNotifications,
-                ),
+                NotificationBell(onPressed: onNotifications!),
             ],
           ),
     body: body,

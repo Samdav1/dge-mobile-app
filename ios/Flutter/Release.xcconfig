@@ -2,3 +2,5 @@
 #include "Generated.xcconfig"
 
 #include? "GoogleMaps.local.xcconfig"
+DGE_GOOGLE_IOS_REVERSED_CLIENT_ID = com.googleusercontent.apps.dge-unconfigured
+#include? "GoogleAuth.local.xcconfig"

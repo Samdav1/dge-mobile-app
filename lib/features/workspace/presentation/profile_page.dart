@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/widgets/dge_input.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../../../core/widgets/dge_app_bar.dart';
+import '../../../core/widgets/dge_bottom_sheet.dart';
+import '../../auth/presentation/email_verification.dart';
 import '../data/workspace_api.dart';
 import 'hosted_kyc_button.dart';
 import 'settings_ui.dart';
@@ -110,9 +112,13 @@ class _WorkspaceProfileState extends ConsumerState<WorkspaceProfile> {
     String? recordId,
     PortfolioMediaKind? mediaKind,
   }) async {
-    final saved = await workspaceDrawer<bool>(
-      context,
-      WorkspaceUpload(
+    final portfolio = kind == WorkspaceUploadKind.portfolio;
+    final saved = await showDgeBottomSheet<bool>(
+      context: context,
+      isDismissible: !portfolio,
+      enableDrag: !portfolio,
+      showDragHandle: !portfolio,
+      builder: (_) => WorkspaceUpload(
         kind: kind,
         recordId: recordId,
         portfolioMediaKind: mediaKind,
@@ -120,8 +126,10 @@ class _WorkspaceProfileState extends ConsumerState<WorkspaceProfile> {
     );
     if (!mounted || saved != true) return;
     ref.invalidate(_profileData(tab.path));
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('File uploaded.')));
+    if (!portfolio) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('File uploaded.')));
+    }
   }
 
   @override
@@ -523,6 +531,7 @@ class _SettingsEditorState extends ConsumerState<_SettingsEditor> {
         .length;
     final completion = (completed * 100 / completionFields.length).round();
     return [
+      const EmailVerificationStatusCard(),
       DecoratedBox(
         decoration: BoxDecoration(
           gradient: const LinearGradient(

@@ -12,6 +12,7 @@ import 'ecosystem_providers.dart';
 import 'posted_job_sheet.dart';
 import 'post_job_drawer.dart';
 import 'job_card.dart';
+import 'service_category_picker.dart';
 import '../domain/job_location.dart';
 import 'job_contract_drawers.dart';
 
@@ -26,11 +27,13 @@ class JobBoard extends ConsumerStatefulWidget {
 
 class _JobBoardState extends ConsumerState<JobBoard> {
   final _search = TextEditingController();
+  final _scroll = ScrollController();
   bool _recentFirst = true;
 
   @override
   void dispose() {
     _search.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -58,6 +61,10 @@ class _JobBoardState extends ConsumerState<JobBoard> {
     nearMe: false,
   );
 
+  void _showStart() {
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
   void _applySearch({bool? nearMe}) {
     FocusScope.of(context).unfocus();
     setState(() {
@@ -71,6 +78,7 @@ class _JobBoardState extends ConsumerState<JobBoard> {
         nearMe: nearMe ?? _query.nearMe,
       );
     });
+    _showStart();
   }
 
   Future<void> _openFilters() async {
@@ -82,6 +90,7 @@ class _JobBoardState extends ConsumerState<JobBoard> {
     );
     if (!mounted || filters == null) return;
     setState(() => _query = filters);
+    _showStart();
   }
 
   Future<void> _openJob(PostedJob job) async {
@@ -110,100 +119,110 @@ class _JobBoardState extends ConsumerState<JobBoard> {
     ].where((label) => label.isNotEmpty).join(' › ');
     return RefreshIndicator(
       onRefresh: () => _refresh(ref, provider),
-      child: ListView(
+      child: CustomScrollView(
+        controller: _scroll,
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(16),
-        children: [
-          _PageIntro(
-            title: widget.mine ? 'Submitted Jobs' : 'Job Board',
-            description: widget.mine
-                ? 'Track the jobs you posted.'
-                : 'Find or commission local executive services.',
-            button: 'Post Job',
-            onPressed: _post,
-          ),
-          if (!widget.mine) ...[
-            const SizedBox(height: 16),
-            DgeInput(
-              label: 'Search open jobs',
-              hint: 'Job title or keyword',
-              controller: _search,
-              textInputAction: TextInputAction.search,
-              prefixIcon: const Icon(Icons.search),
-              onSubmitted: (_) => _applySearch(),
-              suffixIcon: IconButton(
-                tooltip: 'Apply job search',
-                onPressed: _applySearch,
-                icon: const Icon(Icons.arrow_forward),
-              ),
-            ),
-            const SizedBox(height: 10),
-            SizedBox(
-              height: 36,
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  spacing: 8,
-                  children: [
-                    _JobQuickFilter(
-                      label: 'Filters',
-                      icon: Icons.tune,
-                      selected: query.categoryId != null || location.isNotEmpty,
-                      onPressed: _openFilters,
-                    ),
-                    _JobQuickFilter(
-                      label: 'Jobs Near Me',
-                      icon: Icons.near_me_outlined,
-                      selected: query.nearMe,
-                      onPressed: () => _applySearch(nearMe: !query.nearMe),
-                    ),
-                    _JobQuickFilter(
-                      label: location.isEmpty ? 'All locations' : location,
-                      icon: Icons.location_on_outlined,
-                      onPressed: _openFilters,
-                    ),
-                  ],
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            sliver: SliverList.list(
+              children: [
+                _PageIntro(
+                  title: widget.mine ? 'Submitted Jobs' : 'Job Board',
+                  description: widget.mine
+                      ? 'Track the jobs you posted.'
+                      : 'Find or commission local executive services.',
+                  button: 'Post Job',
+                  onPressed: _post,
                 ),
-              ),
-            ),
-          ],
-          const SizedBox(height: 12),
-          jobs.when(
-            loading: _loading,
-            error: (error, _) => _error(error, () => ref.invalidate(provider)),
-            data: (items) => items.isEmpty
-                ? _EmptyPanel(
-                    icon: Icons.work_outline,
-                    title: widget.mine
-                        ? 'No submitted jobs'
-                        : 'No open service jobs',
-                    description: location.isEmpty
-                        ? 'Post a job to tell providers what you need.'
-                        : 'There are no matching jobs in $location.',
-                    action: FilledButton(
-                      onPressed: _post,
-                      child: const Text('Post a job'),
+                if (!widget.mine) ...[
+                  const SizedBox(height: 16),
+                  DgeInput(
+                    label: 'Search open jobs',
+                    hint: 'Job title or keyword',
+                    controller: _search,
+                    textInputAction: TextInputAction.search,
+                    prefixIcon: const Icon(Icons.search),
+                    onSubmitted: (_) => _applySearch(),
+                    suffixIcon: IconButton(
+                      tooltip: 'Apply job search',
+                      onPressed: _applySearch,
+                      icon: const Icon(Icons.arrow_forward),
                     ),
-                  )
-                : _jobCards(items),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 36,
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        spacing: 8,
+                        children: [
+                          _JobQuickFilter(
+                            label: 'Filters',
+                            icon: Icons.tune,
+                            selected:
+                                query.categoryId != null || location.isNotEmpty,
+                            onPressed: _openFilters,
+                          ),
+                          _JobQuickFilter(
+                            label: 'Jobs Near Me',
+                            icon: Icons.near_me_outlined,
+                            selected: query.nearMe,
+                            onPressed: () =>
+                                _applySearch(nearMe: !query.nearMe),
+                          ),
+                          _JobQuickFilter(
+                            label: location.isEmpty
+                                ? 'All locations'
+                                : location,
+                            icon: Icons.location_on_outlined,
+                            onPressed: _openFilters,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+              ],
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            sliver: jobs.when(
+              loading: () => SliverToBoxAdapter(child: _loading()),
+              error: (error, _) => SliverToBoxAdapter(
+                child: _error(error, () => ref.invalidate(provider)),
+              ),
+              data: (items) => items.isEmpty
+                  ? SliverToBoxAdapter(
+                      child: _EmptyPanel(
+                        icon: Icons.work_outline,
+                        title: widget.mine
+                            ? 'No submitted jobs'
+                            : 'No open service jobs',
+                        description: location.isEmpty
+                            ? 'Post a job to tell providers what you need.'
+                            : 'There are no matching jobs in $location.',
+                        action: FilledButton(
+                          onPressed: _post,
+                          child: const Text('Post a job'),
+                        ),
+                      ),
+                    )
+                  : _jobFeed(items),
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _jobCards(List<PostedJob> jobs) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final sorted = [...jobs]
-      ..sort(
-        (a, b) => _recentFirst
-            ? b.createdAt.compareTo(a.createdAt)
-            : a.createdAt.compareTo(b.createdAt),
-      );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
+  Widget _jobFeed(List<PostedJob> jobs) => SliverMainAxisGroup(
+    slivers: [
+      SliverToBoxAdapter(
+        child: Row(
           children: [
             Expanded(
               child: Text(
@@ -214,79 +233,83 @@ class _JobBoardState extends ConsumerState<JobBoard> {
               ),
             ),
             TextButton.icon(
-              onPressed: () => setState(() => _recentFirst = !_recentFirst),
+              onPressed: () {
+                setState(() => _recentFirst = !_recentFirst);
+                _showStart();
+              },
               icon: const Icon(Icons.sort, size: 18),
               label: Text(_recentFirst ? 'Most recent' : 'Oldest first'),
             ),
           ],
         ),
-        for (final job in sorted)
-          JobCardSurface(
-            onTap: () => _openJob(job),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 10,
-              children: [
-                PostedJobHero(job: job),
-                JobCardHeading(
-                  title: job.title,
-                  amount: jobBudget(context, job),
-                ),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 5,
-                  children: [
-                    JobCardStatus(
-                      label: jobPayment(job),
-                      icon: job.paymentMethod == 'cash'
-                          ? Icons.payments_outlined
-                          : Icons.lock_outline,
-                    ),
-                    if (job.bidCount case final count?)
-                      JobCardStatus(
-                        label: '$count bids',
-                        icon: Icons.people_outline,
-                      ),
-                  ],
-                ),
-                _JobCardLocation(job: job),
-                if (jobDescription(job.description).isNotEmpty)
-                  JobCardNote(text: jobDescription(job.description)),
-                Divider(
-                  height: 1,
-                  thickness: 1,
-                  color: dark
-                      ? const Color(0xFF414141)
-                      : const Color(0xFFF1EFEA),
-                ),
-                Row(
-                  spacing: 8,
-                  children: [
-                    Expanded(
-                      child: JobCardMetadata(
-                        name: job.poster,
-                        role: 'Posted by',
-                        date: null,
-                      ),
-                    ),
-                    TextButton.icon(
-                      onPressed: () => _openJob(job),
-                      style: TextButton.styleFrom(
-                        backgroundColor: dgeGold,
-                        foregroundColor: Colors.white,
-                        minimumSize: const Size(0, 36),
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                      ),
-                      iconAlignment: IconAlignment.end,
-                      icon: const Icon(Icons.arrow_forward, size: 15),
-                      label: const Text('View Job'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+      ),
+      SliverList.builder(
+        itemCount: jobs.length,
+        itemBuilder: (context, index) =>
+            _jobCard(jobs[_recentFirst ? index : jobs.length - 1 - index]),
+      ),
+    ],
+  );
+
+  Widget _jobCard(PostedJob job) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final description = jobDescription(job.description);
+    return JobCardSurface(
+      key: ValueKey(job.id),
+      onTap: () => _openJob(job),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 10,
+        children: [
+          PostedJobHero(job: job),
+          JobCardHeading(title: job.title, amount: jobBudget(context, job)),
+          Wrap(
+            spacing: 8,
+            runSpacing: 5,
+            children: [
+              JobCardStatus(
+                label: jobPayment(job),
+                icon: job.paymentMethod == 'cash'
+                    ? Icons.payments_outlined
+                    : Icons.lock_outline,
+              ),
+              if (job.bidCount case final count?)
+                JobCardStatus(label: '$count bids', icon: Icons.people_outline),
+            ],
           ),
-      ],
+          _JobCardLocation(job: job),
+          if (description.isNotEmpty) JobCardNote(text: description),
+          Divider(
+            height: 1,
+            thickness: 1,
+            color: dark ? const Color(0xFF414141) : const Color(0xFFF1EFEA),
+          ),
+          Row(
+            spacing: 8,
+            children: [
+              Expanded(
+                child: JobCardMetadata(
+                  name: job.poster,
+                  role: 'Posted by',
+                  date: null,
+                ),
+              ),
+              TextButton.icon(
+                onPressed: () => _openJob(job),
+                style: TextButton.styleFrom(
+                  backgroundColor: dgeGold,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 36),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+                iconAlignment: IconAlignment.end,
+                icon: const Icon(Icons.arrow_forward, size: 15),
+                label: const Text('View Job'),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -890,25 +913,56 @@ class _JobFiltersDrawerState extends ConsumerState<_JobFiltersDrawer> {
               loading: _loading,
               error: (error, _) =>
                   _error(error, () => ref.invalidate(categoriesProvider)),
-              data: (rows) => DropdownButtonFormField<String>(
-                initialValue: rows.any((row) => row.id == _categoryId)
-                    ? _categoryId
-                    : null,
-                decoration: dgeSelectDecoration(
-                  context,
-                  label: 'Service category',
-                ),
-                isExpanded: true,
-                onChanged: (value) => _categoryId = value,
-                items: [
-                  const DropdownMenuItem(child: Text('All categories')),
-                  for (final row in rows)
-                    DropdownMenuItem(
-                      value: row.id,
-                      child: Text(row.name, overflow: TextOverflow.ellipsis),
-                    ),
-                ],
-              ),
+              data: (rows) {
+                final selected = rows
+                    .where((row) => row.id == _categoryId)
+                    .firstOrNull;
+                return InputDecorator(
+                  decoration: dgeSelectDecoration(
+                    context,
+                    label: 'Service category',
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextButton(
+                          style: TextButton.styleFrom(
+                            alignment: AlignmentDirectional.centerStart,
+                          ),
+                          onPressed: rows.isEmpty
+                              ? null
+                              : () async {
+                                  FocusScope.of(context).unfocus();
+                                  final category =
+                                      await showDgeBottomSheet<ServiceCategory>(
+                                        context: context,
+                                        builder: (_) => ServiceCategoryPicker(
+                                          categories: rows,
+                                          selected: _categoryId,
+                                        ),
+                                      );
+                                  if (!mounted || category == null) return;
+                                  setState(() => _categoryId = category.id);
+                                },
+                          child: Text(
+                            selected?.name ?? 'All categories',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                      if (_categoryId != null)
+                        IconButton(
+                          tooltip: 'Clear category filter',
+                          onPressed: () => setState(() => _categoryId = null),
+                          icon: const Icon(Icons.close),
+                        )
+                      else
+                        const Icon(Icons.expand_more),
+                    ],
+                  ),
+                );
+              },
             ),
             for (final (controller, label) in [
               (_country, 'Country'),

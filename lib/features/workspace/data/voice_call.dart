@@ -89,6 +89,14 @@ class VoiceCall extends ChangeNotifier {
   String? message;
   DateTime? connectedAt;
 
+  final _audioLevels = ValueNotifier<({double local, double remote})>((
+    local: 0,
+    remote: 0,
+  ));
+  ValueListenable<({double local, double remote})> get audioLevels =>
+      _audioLevels;
+  Timer? _remoteSilence;
+
   String? _peerId;
   String? _sessionId;
   bool _signaled = false;
@@ -100,7 +108,41 @@ class VoiceCall extends ChangeNotifier {
   void _update(VoiceCallPhase next, {String? message}) {
     phase = next;
     this.message = message;
+    if (next != VoiceCallPhase.connected) {
+      _remoteSilence?.cancel();
+      _audioLevels.value = (local: 0, remote: 0);
+    }
     notifyListeners();
+  }
+
+  void _reportVolume(List<AudioVolumeInfo> speakers, int uid) {
+    var level = _audioLevels.value;
+    double? remote;
+    for (final speaker in speakers) {
+      final id = speaker.uid;
+      final volume = ((speaker.volume ?? 0) - 10).clamp(0, 170) / 170;
+      if (id == 0 || id == uid) {
+        level = (local: muted ? 0 : volume, remote: level.remote);
+      } else if (_peers.contains(id)) {
+        remote = max(remote ?? 0, volume);
+      }
+    }
+    if (remote != null) {
+      level = (local: level.local, remote: remote);
+      _remoteSilence?.cancel();
+      // Agora can stop emitting remote reports when audio goes quiet.
+      _remoteSilence = Timer(const Duration(milliseconds: 400), () {
+        _audioLevels.value = (local: _audioLevels.value.local, remote: 0);
+      });
+    }
+    _audioLevels.value = level;
+  }
+
+  @override
+  void dispose() {
+    _remoteSilence?.cancel();
+    _audioLevels.dispose();
+    super.dispose();
   }
 }
 
@@ -377,6 +419,11 @@ class VoiceCallController {
                 break;
             }
           },
+          onAudioVolumeIndication: (_, speakers, _, _) {
+            if (_isLive(call) && call.phase == VoiceCallPhase.connected) {
+              call._reportVolume(speakers, uid);
+            }
+          },
           onPermissionError: (_) =>
               _finish(call, 'Microphone permission is required.'),
           onTokenPrivilegeWillExpire: (_, _) =>
@@ -384,6 +431,16 @@ class VoiceCallController {
         ),
       );
       await engine.enableAudio();
+      if (!_isLive(call)) return;
+      try {
+        await engine.enableAudioVolumeIndication(
+          interval: 120,
+          smooth: 4,
+          reportVad: false,
+        );
+      } on Exception {
+        // Volume meters are optional on devices without SDK support.
+      }
       if (!_isLive(call)) return;
       await engine.setDefaultAudioRouteToSpeakerphone(false);
       if (!_isLive(call)) return;
@@ -482,7 +539,15 @@ class VoiceCallController {
       } else {
         final muted = !call.muted;
         await engine.muteLocalAudioStream(muted);
-        if (_isLive(call)) call.muted = muted;
+        if (_isLive(call)) {
+          call.muted = muted;
+          if (muted) {
+            call._audioLevels.value = (
+              local: 0,
+              remote: call._audioLevels.value.remote,
+            );
+          }
+        }
       }
       if (_isLive(call)) call._update(call.phase);
     } on Exception {

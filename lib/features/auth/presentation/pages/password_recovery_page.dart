@@ -364,6 +364,7 @@ class _PasswordRecoveryPageState extends ConsumerState<PasswordRecoveryPage> {
                   const SizedBox(height: 7),
                   LinearProgressIndicator(
                     value: passed / checks.length,
+                    minHeight: 4,
                     color: passed == checks.length ? green : dgeGold,
                   ),
                   const SizedBox(height: 10),

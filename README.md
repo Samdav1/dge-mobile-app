@@ -351,3 +351,11 @@ Escrow confirmations open as bottom drawers. A release confirms the amount and
 shows **Payment Released** in Job Details only after the backend reports the
 released status.
 # dge-mobile-app
+
+See [Ecosystem scaling and ranking](docs/ecosystem-scale.md) for the mobile paging strategy, ranking rules, backend contracts and capacity checks.
+
+See [Posted Jobs scaling](docs/posted-jobs-scale.md) for feed rendering and the backend pagination and bid-count migration.
+
+See [Driving scaling](docs/driving-scale.md) for driver discovery, dispatch, tracking and capacity checks.
+
+See [Mobile account settings](docs/account-settings.md) for Google OAuth configuration, verification and notification preference requirements.

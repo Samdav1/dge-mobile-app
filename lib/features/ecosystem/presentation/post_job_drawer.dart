@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,8 +12,10 @@ import '../../auth/presentation/auth_controller.dart';
 import '../../workspace/data/workspace_api.dart';
 import '../../workspace/presentation/workspace_ui.dart';
 import '../domain/ecosystem_repository.dart';
+import 'ecosystem_error_card.dart';
 import 'ecosystem_providers.dart';
 import 'job_location_options.dart';
+import 'listing_image_field.dart';
 import 'service_category_picker.dart';
 
 class PostJobDrawer extends ConsumerStatefulWidget {
@@ -43,10 +44,9 @@ class _PostJobDrawerState extends ConsumerState<PostJobDrawer> {
   String _payment = 'platform';
   String? _category;
   String? _imagePath;
-  String? _imageName;
-  Uint8List? _imageBytes;
+  ListingImageSelection? _coverImage;
   String? _imageError;
-  String? _error;
+  EcosystemFailure? _error;
   bool _picking = false;
   bool _posting = false;
   bool _locationEdited = false;
@@ -100,20 +100,18 @@ class _PostJobDrawerState extends ConsumerState<PostJobDrawer> {
       _imageError = null;
     });
     try {
-      final file = await openFile(
-        acceptedTypeGroups: [
-          XTypeGroup(
-            label: 'Job cover images',
-            extensions: _imageTypes.keys.toList(),
-            mimeTypes: _imageTypes.values.toSet().toList(),
-            uniformTypeIdentifiers: const [
-              'public.jpeg',
-              'public.png',
-              'org.webmproject.webp',
-            ],
-          ),
-        ],
-      );
+      final file = await ref.read(listingImagePickerProvider)([
+        XTypeGroup(
+          label: 'Job cover images',
+          extensions: _imageTypes.keys.toList(),
+          mimeTypes: _imageTypes.values.toSet().toList(),
+          uniformTypeIdentifiers: const [
+            'public.jpeg',
+            'public.png',
+            'org.webmproject.webp',
+          ],
+        ),
+      ]);
       if (!mounted || file == null) return;
       final length = await file.length();
       if (!mounted) return;
@@ -132,8 +130,7 @@ class _PostJobDrawerState extends ConsumerState<PostJobDrawer> {
         return;
       }
       setState(() {
-        _imageName = file.name;
-        _imageBytes = bytes;
+        _coverImage = (filename: file.name, bytes: bytes);
         _imagePath = null;
       });
     } on Exception {
@@ -149,6 +146,7 @@ class _PostJobDrawerState extends ConsumerState<PostJobDrawer> {
     final form = _form.currentState!;
     final invalid = form.validateGranularly();
     if (invalid.isNotEmpty) {
+      if (_error != null) setState(() => _error = null);
       await Scrollable.ensureVisible(
         invalid.first.context,
         duration: const Duration(milliseconds: 200),
@@ -158,7 +156,12 @@ class _PostJobDrawerState extends ConsumerState<PostJobDrawer> {
     form.save();
     final session = ref.read(authControllerProvider).session;
     if (session == null) {
-      setState(() => _error = 'Sign in to post a job.');
+      setState(
+        () => _error = const EcosystemFailure(
+          'Sign in to post a job.',
+          kind: EcosystemFailureKind.signIn,
+        ),
+      );
       return;
     }
     setState(() {
@@ -167,9 +170,9 @@ class _PostJobDrawerState extends ConsumerState<PostJobDrawer> {
     });
     try {
       final repository = ref.read(ecosystemRepositoryProvider);
-      final bytes = _imageBytes;
-      final filename = _imageName;
-      if (_imagePath == null && bytes != null && filename != null) {
+      final cover = _coverImage;
+      if (_imagePath == null && cover != null) {
+        final (filename: filename, bytes: bytes) = cover;
         _imagePath = await repository.uploadJobImage(session.accessToken, (
           filename: filename,
           mimeType: _imageTypes[filename.split('.').last.toLowerCase()]!,
@@ -197,7 +200,7 @@ class _PostJobDrawerState extends ConsumerState<PostJobDrawer> {
       );
       if (mounted) Navigator.pop(context, true);
     } on EcosystemFailure catch (error) {
-      if (mounted) setState(() => _error = error.message);
+      if (mounted) setState(() => _error = error);
     } finally {
       if (mounted) setState(() => _posting = false);
     }
@@ -313,14 +316,9 @@ class _PostJobDrawerState extends ConsumerState<PostJobDrawer> {
                           ),
                           _cover(),
                           if (_error case final error?)
-                            Semantics(
-                              liveRegion: true,
-                              child: Text(
-                                error,
-                                style: TextStyle(
-                                  color: theme.colorScheme.error,
-                                ),
-                              ),
+                            EcosystemErrorCard(
+                              failure: error,
+                              fallbackTitle: 'Could not post your job',
                             ),
                           FilledButton(
                             style: FilledButton.styleFrom(
@@ -503,7 +501,7 @@ class _PostJobDrawerState extends ConsumerState<PostJobDrawer> {
   );
 
   Widget _cover() {
-    final bytes = _imageBytes;
+    final enabled = !_posting && !_picking;
     return Column(
       spacing: 8,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -512,52 +510,21 @@ class _PostJobDrawerState extends ConsumerState<PostJobDrawer> {
           'Cover Image (optional)',
           style: Theme.of(context).textTheme.titleSmall,
         ),
-        if (bytes != null)
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: Image.memory(
-              bytes,
-              height: 124,
-              fit: BoxFit.cover,
-              cacheWidth: 720,
-              errorBuilder: (_, _, _) => const SizedBox.shrink(),
-            ),
-          ),
-        OutlinedButton(
-          onPressed: _posting || _picking ? null : _pickImage,
-          style: OutlinedButton.styleFrom(
-            minimumSize: Size.fromHeight(bytes == null ? 104 : 44),
-            side: const BorderSide(color: dgeGold),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            spacing: 5,
-            children: [
-              if (bytes == null) const Icon(Icons.add_photo_alternate_outlined),
-              ButtonLoadingLabel(
-                label: bytes == null ? 'Choose cover image' : 'Replace image',
-                loading: _picking,
-                filled: false,
-              ),
-              if (bytes == null) const Text('PNG, JPG or WebP · 2 MB max'),
-            ],
-          ),
+        ListingImageField(
+          chooseLabel: 'Choose cover image',
+          previewLabel: 'Selected job cover image',
+          hint: 'PNG, JPG or WebP · 2 MB max',
+          selection: _coverImage,
+          picking: _picking,
+          onPick: enabled ? _pickImage : null,
+          onRemove: enabled
+              ? () => setState(() {
+                  _coverImage = null;
+                  _imagePath = null;
+                  _imageError = null;
+                })
+              : null,
         ),
-        if (bytes != null)
-          TextButton(
-            onPressed: _posting || _picking
-                ? null
-                : () => setState(() {
-                    _imageBytes = null;
-                    _imageName = null;
-                    _imagePath = null;
-                    _imageError = null;
-                  }),
-            child: const Text('Remove image'),
-          ),
         if (_imageError case final error?)
           Semantics(liveRegion: true, child: Text(error)),
       ],

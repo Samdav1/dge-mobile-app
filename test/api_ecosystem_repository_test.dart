@@ -1,9 +1,179 @@
 import 'package:dge_app/features/ecosystem/data/api_ecosystem_repository.dart';
 import 'package:dge_app/features/ecosystem/domain/ecosystem_repository.dart';
+import 'package:dge_app/features/workspace/data/workspace_api.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'rewrites service request conflicts and unconfirmed decisions',
+    () async {
+      final dio = Dio(BaseOptions(baseUrl: 'https://example.test/v1/'));
+      addTearDown(dio.close);
+      const service = CatalogService(
+        id: 'garden',
+        providerId: 'gardener',
+        provider: 'Gardener',
+        name: 'Gardening',
+        description: '',
+        price: 150,
+        upvotes: 0,
+        categoryIds: [],
+        reviews: [],
+      );
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            if (request.method == 'PATCH') {
+              handler.reject(
+                DioException(
+                  requestOptions: request,
+                  type: DioExceptionType.receiveTimeout,
+                  message: 'Internal transport detail',
+                ),
+              );
+              return;
+            }
+            handler.reject(
+              DioException.badResponse(
+                statusCode: 400,
+                requestOptions: request,
+                response: Response<Object?>(
+                  requestOptions: request,
+                  statusCode: 400,
+                  data: {
+                    'detail':
+                        'You already have an active negotiation '
+                        'for this service.',
+                  },
+                ),
+              ),
+            );
+          },
+        ),
+      );
+      await expectLater(
+        ApiEcosystemRepository(dio).requestService('access', service),
+        throwsA(
+          isA<EcosystemFailure>()
+              .having(
+                (error) => error.kind,
+                'kind',
+                EcosystemFailureKind.conflict,
+              )
+              .having(
+                (error) => error.message,
+                'message',
+                startsWith('You already sent an offer for this service.'),
+              ),
+        ),
+      );
+      await expectLater(
+        WorkspaceApi(dio, 'access').decideNegotiation('offer', accept: false),
+        throwsA(
+          isA<EcosystemFailure>()
+              .having(
+                (error) => error.kind,
+                'kind',
+                EcosystemFailureKind.unconfirmed,
+              )
+              .having((error) => error.requiresRefresh, 'requiresRefresh', true)
+              .having(
+                (error) => error.message,
+                'message',
+                isNot(contains('Internal transport detail')),
+              ),
+        ),
+      );
+    },
+  );
+
+  test('filters submission errors and handles an unconfirmed save', () async {
+    final dio = Dio(BaseOptions(baseUrl: 'https://example.test/v1/'));
+    addTearDown(dio.close);
+    final repository = ApiEcosystemRepository(dio);
+    var type = DioExceptionType.badResponse;
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (request, handler) => handler.reject(
+          DioException(
+            requestOptions: request,
+            type: type,
+            response: type == DioExceptionType.badResponse
+                ? Response<Object?>(
+                    requestOptions: request,
+                    statusCode: 422,
+                    data: {
+                      'detail': [
+                        {
+                          'loc': ['body', 'max_price_cents'],
+                          'msg': 'Private schema and stack information',
+                        },
+                        {
+                          'loc': ['body', 'internal_config'],
+                          'msg': 'Private configuration',
+                        },
+                      ],
+                    },
+                  )
+                : null,
+          ),
+        ),
+      ),
+    );
+    Future<void> post() => repository.postJob('access', (
+      title: 'Gardening request',
+      description: 'A job description',
+      categoryId: 'garden',
+      minCents: 10000,
+      maxCents: 15000,
+    ));
+    await expectLater(
+      post(),
+      throwsA(
+        isA<EcosystemFailure>()
+            .having(
+              (error) => error.kind,
+              'kind',
+              EcosystemFailureKind.validation,
+            )
+            .having(
+              (error) => error.message,
+              'message',
+              'Review these fields and try again: Maximum budget.',
+            ),
+      ),
+    );
+    type = DioExceptionType.receiveTimeout;
+    await expectLater(
+      post(),
+      throwsA(
+        isA<EcosystemFailure>()
+            .having(
+              (error) => error.kind,
+              'kind',
+              EcosystemFailureKind.unconfirmed,
+            )
+            .having(
+              (error) => error.message,
+              'message',
+              contains('Check My Jobs → Posted'),
+            ),
+      ),
+    );
+    type = DioExceptionType.connectionTimeout;
+    await expectLater(
+      post(),
+      throwsA(
+        isA<EcosystemFailure>().having(
+          (error) => error.kind,
+          'kind',
+          EcosystemFailureKind.timeout,
+        ),
+      ),
+    );
+  });
+
   test('keeps backend category icons and counts', () async {
     final dio = Dio(BaseOptions(baseUrl: 'https://example.test/v1/'));
     addTearDown(dio.close);
@@ -92,7 +262,7 @@ void main() {
       'type': 'physical',
       'status': 'approved',
       'offset': 0,
-      'limit': 100,
+      'limit': 25,
     });
 
     await repository.requestService('access', service);

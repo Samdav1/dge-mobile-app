@@ -4,6 +4,7 @@ import 'package:dge_app/features/workspace/presentation/ride_ui.dart';
 import 'package:dge_app/features/workspace/presentation/workspace_ui.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -11,6 +12,7 @@ void main() {
   testWidgets('trip history summarizes fares and opens full receipts', (
     tester,
   ) async {
+    FlutterSecureStorage.setMockInitialValues({});
     await tester.binding.setSurfaceSize(const Size(340, 690));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 

@@ -238,7 +238,6 @@ class _WalletLoadingLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => LinearProgressIndicator(
-    minHeight: 1,
     color: dgeGold,
     backgroundColor: dgeGold.withValues(alpha: .20),
     trackGap: 0,

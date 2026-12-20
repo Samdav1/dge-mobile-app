@@ -74,14 +74,35 @@ enum EcosystemSection { escrow, wallet, notifications, requests, ongoing }
 
 typedef EcosystemEntry = ({String title, String? subtitle});
 
+enum EcosystemFailureKind {
+  request,
+  connection,
+  timeout,
+  unconfirmed,
+  signIn,
+  access,
+  validation,
+  conflict,
+  wallet,
+  rateLimit,
+  unavailable,
+}
+
 class EcosystemFailure implements Exception {
-  const EcosystemFailure(this.message);
+  const EcosystemFailure(
+    this.message, {
+    this.kind = EcosystemFailureKind.request,
+    this.requiresRefresh = false,
+  });
 
   final String message;
+  final EcosystemFailureKind kind;
+  final bool requiresRefresh;
 }
 
 abstract interface class EcosystemRepository {
   static const pageSize = 100;
+  static const catalogPageSize = 24;
 
   Future<List<ServiceCategory>> categories(String accessToken);
 

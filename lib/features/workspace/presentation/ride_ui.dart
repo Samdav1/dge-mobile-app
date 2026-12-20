@@ -35,20 +35,25 @@ String rideMoney(num value) {
   return '₦$grouped.$decimal';
 }
 
-Future<T?> showRideDrawer<T>(BuildContext context, Widget child) =>
-    showModalBottomSheet<T>(
-      context: context,
-      useRootNavigator: true,
-      useSafeArea: true,
-      isScrollControlled: true,
-      showDragHandle: true,
-      barrierColor: Colors.black54,
-      backgroundColor: rideSurface(context),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
-      ),
-      builder: (_) => child,
-    );
+Future<T?> showRideDrawer<T>(
+  BuildContext context,
+  Widget child, {
+  bool dismissible = true,
+}) => showModalBottomSheet<T>(
+  context: context,
+  useRootNavigator: true,
+  useSafeArea: true,
+  isScrollControlled: true,
+  showDragHandle: dismissible,
+  isDismissible: dismissible,
+  enableDrag: dismissible,
+  barrierColor: Colors.black54,
+  backgroundColor: rideSurface(context),
+  shape: const RoundedRectangleBorder(
+    borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+  ),
+  builder: (_) => child,
+);
 
 class RideDrawer extends StatelessWidget {
   const RideDrawer({
@@ -59,6 +64,7 @@ class RideDrawer extends StatelessWidget {
     this.headerActions = const [],
     this.footer,
     this.busy = false,
+    this.showClose = true,
     super.key,
   });
 
@@ -69,6 +75,7 @@ class RideDrawer extends StatelessWidget {
   final List<Widget> children;
   final Widget? footer;
   final bool busy;
+  final bool showClose;
 
   @override
   Widget build(BuildContext context) => SafeArea(
@@ -79,7 +86,7 @@ class RideDrawer extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
+            padding: EdgeInsets.fromLTRB(16, showClose ? 0 : 18, 8, 8),
             child: Row(
               children: [
                 Expanded(
@@ -95,11 +102,12 @@ class RideDrawer extends StatelessWidget {
                   ),
                 ),
                 ...headerActions,
-                IconButton(
-                  onPressed: busy ? null : () => Navigator.pop(context),
-                  icon: const Icon(Icons.close),
-                  tooltip: 'Close',
-                ),
+                if (showClose)
+                  IconButton(
+                    onPressed: busy ? null : () => Navigator.pop(context),
+                    icon: const Icon(Icons.close),
+                    tooltip: 'Close',
+                  ),
               ],
             ),
           ),

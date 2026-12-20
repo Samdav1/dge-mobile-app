@@ -86,6 +86,34 @@ void main() {
     expect(await repository.getCurrentSession(), same(session));
   });
 
+  test(
+    'Google signup exchanges the same credential for a refreshable login',
+    () async {
+      response = {'access_token': 'access', 'expires_in': 600};
+      headers = {
+        'set-cookie': [
+          'refresh_token=native-refresh; HttpOnly; Secure; Path=/',
+        ],
+      };
+      final session = await repository.loginWithGoogle(
+        'google-credential',
+        createAccount: true,
+        referralCode: '  REF123  ',
+      );
+      expect(requests.map((request) => request.path), [
+        'auth/signup/google/callback',
+        'auth/login/google/callback',
+      ]);
+      expect(requests.first.queryParameters, {'referral_code': 'REF123'});
+      expect(requests.last.queryParameters, isEmpty);
+      for (final request in requests) {
+        expect(request.data, {'id_token': 'google-credential'});
+      }
+      expect(session.refreshToken, 'native-refresh');
+      expect(await repository.getCurrentSession(), same(session));
+    },
+  );
+
   test('restores and refreshes a gateway cookie session', () async {
     repository = ApiAuthRepository(dio, store, usesGatewayCookie: true);
     response = {

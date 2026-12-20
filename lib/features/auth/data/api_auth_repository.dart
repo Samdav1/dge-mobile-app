@@ -30,6 +30,33 @@ class ApiAuthRepository implements AuthRepository {
   }
 
   @override
+  Future<AuthSession> loginWithGoogle(
+    String idToken, {
+    required bool createAccount,
+    String? referralCode,
+  }) async {
+    final credential = {'id_token': idToken};
+    if (createAccount) {
+      final code = referralCode?.trim();
+      await _post(
+        'auth/signup/google/callback',
+        query: {if (code != null && code.isNotEmpty) 'referral_code': code},
+        data: credential,
+      );
+    }
+    try {
+      return await _saveSession(
+        await _post('auth/login/google/callback', data: credential),
+      );
+    } on AuthFailure {
+      if (!createAccount) rethrow;
+      throw const AuthFailure(
+        'Account created. Switch to Login and continue with Google.',
+      );
+    }
+  }
+
+  @override
   Future<void> register({
     required String username,
     required String email,
@@ -136,6 +163,9 @@ class ApiAuthRepository implements AuthRepository {
         return error.response!;
       }
       final message = switch (status) {
+        404 when path == 'auth/login/google/callback' =>
+          'This Google account hasn’t registered with DGE. Sign up first.',
+        409 when path == 'auth/signup/google/callback' => 'This Google account is already registered. Use Continue with Google.',
         400 || 401 || 403 || 404 || 410 || 422
             when path == 'auth/change_password' =>
           'This reset link may be invalid or expired. Request a new link.',

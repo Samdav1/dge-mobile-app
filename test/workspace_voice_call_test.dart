@@ -69,6 +69,13 @@ void main() {
       events = invocation.positionalArguments.single as RtcEngineEventHandler;
     });
     when(engine.enableAudio).thenAnswer((_) async {});
+    when(
+      () => engine.enableAudioVolumeIndication(
+        interval: 120,
+        smooth: 4,
+        reportVad: false,
+      ),
+    ).thenAnswer((_) async {});
     when(() => engine.setDefaultAudioRouteToSpeakerphone(false))
         .thenAnswer((_) async {});
     when(
@@ -176,11 +183,36 @@ void main() {
     expect(outbound.phase, VoiceCallPhase.joining);
     events.onUserJoined!(rtc, 22, 0);
     expect(outbound.phase, VoiceCallPhase.connected);
+    events.onAudioVolumeIndication!(
+      rtc,
+      const [AudioVolumeInfo(uid: 0, volume: 95)],
+      1,
+      95,
+    );
+    expect(outbound.audioLevels.value, (local: .5, remote: 0.0));
+    events.onAudioVolumeIndication!(
+      rtc,
+      const [
+        AudioVolumeInfo(uid: 22, volume: 180),
+        AudioVolumeInfo(uid: 23, volume: 255),
+      ],
+      2,
+      255,
+    );
+    expect(outbound.audioLevels.value, (local: .5, remote: 1.0));
     await controller.toggleAudio(outbound, speaker: false);
     await controller.toggleAudio(outbound, speaker: true);
     expect(outbound.muted, isTrue);
     expect(outbound.speaker, isTrue);
+    events.onAudioVolumeIndication!(
+      rtc,
+      const [AudioVolumeInfo(uid: 0, volume: 200)],
+      1,
+      200,
+    );
+    expect(outbound.audioLevels.value, (local: 0.0, remote: 1.0));
     controller.end(outbound);
+    expect(outbound.audioLevels.value, (local: 0.0, remote: 0.0));
     expect((await nextSignal())['action'], 'call_reject');
     await controller.dismiss(outbound);
     verify(engine.release).called(1);

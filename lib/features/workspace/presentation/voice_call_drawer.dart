@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -213,22 +215,9 @@ class _VoiceCallDrawerState extends State<_VoiceCallDrawer> {
                   style: theme.textTheme.labelLarge,
                 ),
               ),
-              const SizedBox(height: 20),
-              CircleAvatar(
-                radius: 40,
-                backgroundColor: dgeGold,
-                foregroundColor: Colors.white,
-                child: Text(
-                  call.name.trim().isEmpty
-                      ? '?'
-                      : call.name.trim().characters.first.toUpperCase(),
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
+              _CallAvatar(call: call, phase: call.phase),
+              const SizedBox(height: 2),
               Text(
                 call.name,
                 textAlign: TextAlign.center,
@@ -237,10 +226,16 @@ class _VoiceCallDrawerState extends State<_VoiceCallDrawer> {
                 overflow: TextOverflow.ellipsis,
               ),
               const SizedBox(height: 5),
-              Text(
-                status,
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodyMedium,
+              AnimatedSwitcher(
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 200),
+                child: Text(
+                  status,
+                  key: ValueKey(call.phase),
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium,
+                ),
               ),
               if (connected && call.message != null)
                 Padding(
@@ -261,6 +256,7 @@ class _VoiceCallDrawerState extends State<_VoiceCallDrawer> {
                   children: [
                     if (incoming)
                       _CallControl(
+                        key: const ValueKey('answer'),
                         label: 'Answer',
                         icon: Icons.call,
                         onPressed: () => unawaited(controller.accept(call)),
@@ -268,14 +264,17 @@ class _VoiceCallDrawerState extends State<_VoiceCallDrawer> {
                       ),
                     if (connected)
                       _CallControl(
+                        key: const ValueKey('mic'),
                         label: call.muted ? 'Unmute' : 'Mute',
                         icon: call.muted ? Icons.mic_off : Icons.mic_none,
                         onPressed: () => unawaited(
                           controller.toggleAudio(call, speaker: false),
                         ),
                         selected: call.muted,
+                        toggle: true,
                       ),
                     _CallControl(
+                      key: const ValueKey('hang-up'),
                       label: incoming ? 'Decline' : 'End call',
                       icon: Icons.call_end,
                       onPressed: () => controller.end(call),
@@ -283,12 +282,14 @@ class _VoiceCallDrawerState extends State<_VoiceCallDrawer> {
                     ),
                     if (connected)
                       _CallControl(
+                        key: const ValueKey('speaker'),
                         label: 'Speaker',
                         icon: Icons.volume_up_outlined,
                         onPressed: () => unawaited(
                           controller.toggleAudio(call, speaker: true),
                         ),
                         selected: call.speaker,
+                        toggle: true,
                       ),
                   ],
                 ),
@@ -300,13 +301,172 @@ class _VoiceCallDrawerState extends State<_VoiceCallDrawer> {
   }
 }
 
-class _CallControl extends StatelessWidget {
+class _CallAvatar extends StatefulWidget {
+  const _CallAvatar({required this.call, required this.phase});
+
+  final VoiceCall call;
+  final VoiceCallPhase phase;
+
+  @override
+  State<_CallAvatar> createState() => _CallAvatarState();
+}
+
+class _CallAvatarState extends State<_CallAvatar>
+    with SingleTickerProviderStateMixin {
+  late final _pulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1800),
+  );
+
+  void _updateMotion() {
+    final waiting = switch (widget.phase) {
+      VoiceCallPhase.connected || VoiceCallPhase.finished => false,
+      _ => true,
+    };
+    if (waiting && !MediaQuery.disableAnimationsOf(context)) {
+      if (!_pulse.isAnimating) _pulse.repeat();
+    } else {
+      _pulse.reset();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _updateMotion();
+  }
+
+  @override
+  void didUpdateWidget(covariant _CallAvatar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.phase != widget.phase) _updateMotion();
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final name = widget.call.name.trim();
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return RepaintBoundary(
+      child: SizedBox.square(
+        dimension: 142,
+        child: ValueListenableBuilder(
+          valueListenable: widget.call.audioLevels,
+          child: CircleAvatar(
+            radius: 40,
+            backgroundColor: dgeGold,
+            foregroundColor: Colors.white,
+            child: Text(
+              name.isEmpty ? '?' : name.characters.first.toUpperCase(),
+              style: Theme.of(context).textTheme.headlineSmall
+                  ?.copyWith(color: Colors.white, fontWeight: FontWeight.bold),
+            ),
+          ),
+          builder: (context, levels, avatar) => TweenAnimationBuilder<Offset>(
+            tween: Tween(end: Offset(levels.local, levels.remote)),
+            duration: reduceMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 135),
+            child: avatar,
+            builder: (context, level, avatar) => AnimatedBuilder(
+              animation: _pulse,
+              child: avatar,
+              builder: (context, avatar) => CustomPaint(
+                painter: _CallRipples(
+                  pulse: _pulse.value,
+                  level: level,
+                  waiting: _pulse.isAnimating,
+                  finished: widget.phase == VoiceCallPhase.finished,
+                  reduceMotion: reduceMotion,
+                ),
+                child: Center(child: avatar),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CallRipples extends CustomPainter {
+  const _CallRipples({
+    required this.pulse,
+    required this.level,
+    required this.waiting,
+    required this.finished,
+    required this.reduceMotion,
+  });
+
+  final double pulse;
+  final Offset level;
+  final bool waiting;
+  final bool finished;
+  final bool reduceMotion;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (finished) return;
+    final center = size.center(Offset.zero);
+    final paint = Paint()..style = PaintingStyle.stroke;
+    for (var ring = 0; ring < 3; ring++) {
+      final phase = (pulse + ring / 3) % 1;
+      final strength = waiting
+          ? 1 - phase
+          : switch (ring) {
+              0 => level.dx,
+              1 => math.max(level.dx, level.dy),
+              _ => level.dy,
+            };
+      final baseRadius = waiting ? 43 + phase * 24 : 44.0 + ring * 7;
+      paint
+        ..strokeWidth = 1.3 + strength * 1.5
+        ..color = dgeGold.withValues(
+          alpha: (ring == 0 ? .24 : .11) + strength * .34,
+        );
+      final path = Path();
+      for (var step = 0; step <= 72; step++) {
+        final angle = step * 2 * math.pi / 72;
+        final ripple = reduceMotion
+            ? 0.0
+            : math.sin(angle * 3 - pulse * 2 * math.pi + ring * .9) *
+                  (waiting ? 2 : strength * 6);
+        final radius = baseRadius + ripple + (waiting ? 0 : strength * 3);
+        final x = center.dx + math.cos(angle) * radius;
+        final y = center.dy + math.sin(angle) * radius;
+        if (step == 0) {
+          path.moveTo(x, y);
+        } else {
+          path.lineTo(x, y);
+        }
+      }
+      canvas.drawPath(path..close(), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_CallRipples oldDelegate) =>
+      pulse != oldDelegate.pulse ||
+      level != oldDelegate.level ||
+      waiting != oldDelegate.waiting ||
+      finished != oldDelegate.finished ||
+      reduceMotion != oldDelegate.reduceMotion;
+}
+
+class _CallControl extends StatefulWidget {
   const _CallControl({
     required this.label,
     required this.icon,
     required this.onPressed,
     this.destructive = false,
     this.selected = false,
+    this.toggle = false,
+    super.key,
   });
 
   final String label;
@@ -314,34 +474,82 @@ class _CallControl extends StatelessWidget {
   final VoidCallback onPressed;
   final bool destructive;
   final bool selected;
+  final bool toggle;
+
+  @override
+  State<_CallControl> createState() => _CallControlState();
+}
+
+class _CallControlState extends State<_CallControl> {
+  bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 170);
+    final background = widget.destructive
+        ? scheme.error
+        : widget.selected
+        ? dgeGold
+        : scheme.surfaceContainerHighest;
+    final foreground = widget.destructive
+        ? scheme.onError
+        : widget.selected
+        ? Colors.white
+        : scheme.onSurface;
     return Column(
       mainAxisSize: MainAxisSize.min,
-      spacing: 6,
+      spacing: 8,
       children: [
-        IconButton.filled(
-          onPressed: onPressed,
-          tooltip: label,
-          isSelected: selected,
-          style: IconButton.styleFrom(
-            backgroundColor: destructive
-                ? scheme.error
-                : selected
-                ? dgeGold
-                : scheme.surfaceContainerHighest,
-            foregroundColor: destructive
-                ? scheme.onError
-                : selected
-                ? Colors.white
-                : scheme.onSurface,
-            minimumSize: const Size.square(50),
+        Semantics(
+          button: true,
+          toggled: widget.toggle ? widget.selected : null,
+          child: Tooltip(
+            message: widget.label,
+            child: AnimatedScale(
+              scale: _pressed
+                  ? .9
+                  : widget.selected
+                  ? 1.06
+                  : 1,
+              duration: duration,
+              curve: Curves.easeOutCubic,
+              child: SizedBox.square(
+                dimension: 54,
+                child: Material(
+                  color: background,
+                  animationDuration: duration,
+                  shape: const CircleBorder(),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onHighlightChanged: (pressed) {
+                      if (mounted) setState(() => _pressed = pressed);
+                    },
+                    onTap: () {
+                      unawaited(HapticFeedback.lightImpact());
+                      widget.onPressed();
+                    },
+                    child: Center(
+                      child: AnimatedSwitcher(
+                        duration: duration,
+                        child: Icon(
+                          widget.icon,
+                          key: ValueKey((widget.icon, widget.selected)),
+                          color: foreground,
+                          size: 23,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ),
-          icon: Icon(icon),
         ),
-        Text(label, style: Theme.of(context).textTheme.labelSmall),
+        Text(widget.label, style: Theme.of(context).textTheme.labelSmall),
       ],
     );
   }

@@ -116,6 +116,5 @@ DriverPosition? positionForRide(
 Stream<RideSocketEvent> watchRideSocket(Uri uri) =>
     watchWorkspaceSocket<RideSocketEvent>(
       uri,
-      room: 'driving_global',
       decode: (message) => decodeRideSocketEvent(message, DateTime.now()),
     );

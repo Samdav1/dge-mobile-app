@@ -2,6 +2,9 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
+import '../../ecosystem/data/ecosystem_api_failure.dart';
+import '../../ecosystem/domain/ecosystem_repository.dart';
+
 typedef WorkspaceRow = Map<String, Object?>;
 
 class WorkspaceFailure implements Exception {
@@ -59,6 +62,22 @@ class WorkspaceApi {
     return body is WorkspaceRow ? body : null;
   }
 
+  Future<void> decideNegotiation(
+    String id, {
+    required bool accept,
+    String? paymentMethod,
+  }) async {
+    await _request(
+      'price_negotiation/${Uri.encodeComponent(id)}',
+      method: 'PATCH',
+      data: {
+        'status': accept ? 'accepted' : 'rejected',
+        'payment_method': ?paymentMethod,
+      },
+      mapFailure: offerDecisionFailure,
+    );
+  }
+
   FormData form(Map<String, String> values) => FormData.fromMap(values);
 
   Future<Uint8List> downloadBytes(String path) async {
@@ -77,10 +96,12 @@ class WorkspaceApi {
     required Stream<List<int>> Function() openRead,
     DioMediaType? contentType,
     Map<String, String> fields = const {},
+    ProgressCallback? onSendProgress,
   }) async {
     await _request(
       path,
       method: method,
+      onSendProgress: onSendProgress,
       data: FormData.fromMap({
         ...fields,
         fileField: MultipartFile.fromStream(
@@ -99,6 +120,8 @@ class WorkspaceApi {
     Object? data,
     Map<String, Object?>? query,
     ResponseType? responseType,
+    EcosystemFailure Function(DioException)? mapFailure,
+    ProgressCallback? onSendProgress,
   }) async {
     if (_dio.options.baseUrl.isEmpty || _token.isEmpty) {
       throw const WorkspaceFailure(
@@ -110,6 +133,7 @@ class WorkspaceApi {
         path,
         data: data,
         queryParameters: query,
+        onSendProgress: onSendProgress,
         options: Options(
           method: method,
           responseType: responseType,
@@ -118,6 +142,7 @@ class WorkspaceApi {
       );
       return response.data;
     } on DioException catch (error) {
+      if (mapFailure != null) throw mapFailure(error);
       throw switch (error.response?.statusCode) {
         404 => const _WorkspaceNotFound(),
         401 ||

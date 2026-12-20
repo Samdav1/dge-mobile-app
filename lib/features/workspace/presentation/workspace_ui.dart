@@ -8,6 +8,8 @@ import '../../../core/widgets/dge_bottom_sheet.dart';
 import '../../../core/widgets/button_loading_label.dart';
 import '../../../core/widgets/dge_app_bar.dart';
 import '../../auth/presentation/auth_controller.dart';
+import '../../ecosystem/domain/ecosystem_repository.dart';
+import '../../ecosystem/presentation/ecosystem_error_card.dart';
 import '../data/workspace_api.dart';
 
 final workspaceDioProvider = Provider<Dio>(
@@ -170,6 +172,8 @@ class WorkspaceForm extends StatefulWidget {
     this.currencyFields = const {},
     this.messageFields = const {},
     this.validators = const {},
+    this.errorCardTitle,
+    this.refreshErrorAction,
     super.key,
   });
 
@@ -181,6 +185,8 @@ class WorkspaceForm extends StatefulWidget {
   final Set<String> currencyFields;
   final Set<String> messageFields;
   final Map<String, FormFieldValidator<String>> validators;
+  final String? errorCardTitle;
+  final String? refreshErrorAction;
   final Future<void> Function(Map<String, String>) submit;
 
   @override
@@ -194,7 +200,7 @@ class _WorkspaceFormState extends State<WorkspaceForm> {
       key: TextEditingController(text: widget.initial[key]),
   };
   bool _busy = false;
-  String? _error;
+  EcosystemFailure? _error;
 
   @override
   void dispose() {
@@ -205,7 +211,11 @@ class _WorkspaceFormState extends State<WorkspaceForm> {
   }
 
   Future<void> _save() async {
-    if (_busy || !_form.currentState!.validate()) return;
+    if (_busy ||
+        _error?.requiresRefresh == true ||
+        !_form.currentState!.validate()) {
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -216,8 +226,10 @@ class _WorkspaceFormState extends State<WorkspaceForm> {
           entry.key: entry.value.text.trim(),
       });
       if (mounted) Navigator.pop(context, true);
+    } on EcosystemFailure catch (error) {
+      if (mounted) setState(() => _error = error);
     } on WorkspaceFailure catch (error) {
-      if (mounted) setState(() => _error = error.message);
+      if (mounted) setState(() => _error = EcosystemFailure(error.message));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -230,6 +242,7 @@ class _WorkspaceFormState extends State<WorkspaceForm> {
       key: _form,
       child: WorkspaceDrawer(
         title: widget.title,
+        closeEnabled: !_busy,
         children: [
           for (final entry in _controllers.entries)
             Padding(
@@ -271,12 +284,27 @@ class _WorkspaceFormState extends State<WorkspaceForm> {
                     ),
             ),
           if (_error case final error?)
-            Semantics(liveRegion: true, child: Text(error)),
-          FilledButton(
-            style: goldLoadingStyle(loading: _busy),
-            onPressed: _busy ? null : _save,
-            child: ButtonLoadingLabel(loading: _busy, label: widget.button),
-          ),
+            if (widget.errorCardTitle case final title?)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: EcosystemErrorCard(failure: error, fallbackTitle: title),
+              )
+            else
+              Semantics(liveRegion: true, child: Text(error.message)),
+          if (_error?.requiresRefresh == true &&
+              widget.refreshErrorAction != null)
+            FilledButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(widget.refreshErrorAction!),
+            )
+          else
+            FilledButton(
+              style: goldLoadingStyle(loading: _busy),
+              onPressed: _busy || _error?.requiresRefresh == true
+                  ? null
+                  : _save,
+              child: ButtonLoadingLabel(loading: _busy, label: widget.button),
+            ),
         ],
       ),
     ),

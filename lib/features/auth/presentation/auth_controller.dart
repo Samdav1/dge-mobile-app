@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../data/google_identity.dart';
 import '../domain/entities/auth_credentials.dart';
 import '../domain/entities/auth_failure.dart';
 import '../domain/repositories/auth_repository.dart';
@@ -58,6 +59,28 @@ class AuthController extends Notifier<AuthState> {
           issue = failure.signInIssue ?? SignInIssue.service,
     );
     return issue;
+  }
+
+  Future<String?> continueWithGoogle({String? referralCode}) async {
+    String? email;
+    await _submit(() async {
+      final createAccount = state.mode == AuthMode.register;
+      if (createAccount && !state.agreedToTerms) {
+        throw const AuthFailure('Accept the terms to create your account.');
+      }
+      final credential = await ref.read(googleIdentityProvider)();
+      if (!ref.mounted || credential == null) return;
+      final session = await _repository.loginWithGoogle(
+        credential.idToken,
+        createAccount: createAccount,
+        referralCode: createAccount ? referralCode : null,
+      );
+      if (ref.mounted) {
+        email = credential.email;
+        state = state.copyWith(session: session);
+      }
+    });
+    return email;
   }
 
   Future<void> register({

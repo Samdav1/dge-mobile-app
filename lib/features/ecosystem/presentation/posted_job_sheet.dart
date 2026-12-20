@@ -386,7 +386,7 @@ class _JobApplicationState extends ConsumerState<_JobApplication> {
               ),
             ),
           ),
-          if (state.isLoading) const LinearProgressIndicator(minHeight: 2),
+          if (state.isLoading) const LinearProgressIndicator(),
           if (state.hasError)
             _Retry(
               error: state.error,

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show ProviderFamily;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -12,16 +13,49 @@ import '../../../core/widgets/dge_app_bar.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../workspace/presentation/inbox_page.dart';
 import '../../workspace/presentation/negotiations_page.dart';
+import '../../workspace/presentation/notification_center.dart';
+import '../../workspace/presentation/notification_feed.dart';
 import '../../workspace/presentation/rides_page.dart';
 import '../../workspace/presentation/points_page.dart';
 import '../../workspace/presentation/wallet_page.dart';
 import '../domain/ecosystem_repository.dart';
+import '../domain/discovery_ranking.dart';
 import 'account_page.dart';
+import 'ecosystem_error_card.dart';
 import 'ecosystem_providers.dart';
 import 'marketplace_pages.dart';
 import 'service_category_icon.dart';
 import 'service_category_picker.dart';
 import 'job_contract_drawers.dart';
+
+typedef _DiscoveryInput = (List<CatalogService>, List<ServiceCategory>);
+typedef _CategoryInput = (List<ServiceCategory>, String, bool);
+
+final ProviderFamily<DiscoveryRanking, _DiscoveryInput> _ranking = Provider
+    .autoDispose
+    .family<DiscoveryRanking, _DiscoveryInput>(
+      (ref, input) => DiscoveryRanking(
+        input.$1.take(EcosystemRepository.catalogPageSize).toList(),
+        input.$2,
+      ),
+    );
+
+final ProviderFamily<List<ServiceCategory>, _CategoryInput> _orderedCategories =
+    Provider.autoDispose.family<List<ServiceCategory>, _CategoryInput>((
+      ref,
+      input,
+    ) {
+      final (categories, query, ascending) = input;
+      final result = categories
+          .where((c) => query.isEmpty || matchesServiceCategory(c, query))
+          .toList();
+      result.sort((a, b) {
+        final order = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        if (order == 0) return a.id.compareTo(b.id);
+        return ascending ? order : -order;
+      });
+      return result;
+    });
 
 class EcosystemPage extends ConsumerStatefulWidget {
   const EcosystemPage({super.key});
@@ -41,7 +75,7 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
   String? _serviceType;
   int _offset = 0;
   int _tab = 0;
-  int _categoryLimit = 8;
+  int _categoryStart = 0;
   bool _loadingMoreCategories = false;
   bool _ascending = true;
   bool _gridView = false;
@@ -69,7 +103,7 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
     if (_categoryScroll.hasClients) _categoryScroll.jumpTo(0);
     setState(() {
       _searchText = value.trim();
-      _categoryLimit = 8;
+      _categoryStart = 0;
       _offset = 0;
     });
   }
@@ -128,11 +162,20 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
   }
 
   void _openSection(EcosystemSection section) {
+    if (section == EcosystemSection.notifications) {
+      if (!ref.read(notificationFeedProvider).isLoading) {
+        ref.invalidate(notificationFeedProvider);
+      }
+    }
     Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => section == EcosystemSection.ongoing
-            ? const NegotiationsPage(acceptedOnly: true)
-            : _SectionPage(section: section),
+        builder: (_) => switch (section) {
+          EcosystemSection.notifications => const NotificationCenter(),
+          EcosystemSection.ongoing => const NegotiationsPage(
+            acceptedOnly: true,
+          ),
+          _ => _SectionPage(section: section),
+        },
       ),
     );
   }
@@ -193,10 +236,8 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
           },
           icon: const Icon(Icons.search),
         ),
-      IconButton(
-        tooltip: 'Notifications',
+      NotificationBell(
         onPressed: () => _openSection(EcosystemSection.notifications),
-        icon: const Icon(Icons.notifications_outlined),
       ),
       IconButton(
         tooltip: 'Account',
@@ -339,8 +380,11 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
               services.when(
                 data: (items) => filtered
                     ? _results(
-                        items,
-                        canGoNext: items.length == EcosystemRepository.pageSize,
+                        items
+                            .take(EcosystemRepository.catalogPageSize)
+                            .toList(),
+                        canGoNext:
+                            items.length > EcosystemRepository.catalogPageSize,
                       )
                     : _featured(items, categories.value ?? const []),
                 loading: () => const Center(child: CircularProgressIndicator()),
@@ -521,9 +565,12 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
                     child: Padding(
                       padding: const EdgeInsets.all(12),
                       child: _results(
-                        items,
+                        items
+                            .take(EcosystemRepository.catalogPageSize)
+                            .toList(),
                         categoryName: name,
-                        canGoNext: items.length == EcosystemRepository.pageSize,
+                        canGoNext:
+                            items.length > EcosystemRepository.catalogPageSize,
                       ),
                     ),
                   );
@@ -623,31 +670,25 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
     );
   }
 
-  Future<void> _showMoreCategories() async {
+  Future<void> _showMoreCategories(int start) async {
     if (_loadingMoreCategories) return;
     setState(() => _loadingMoreCategories = true);
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted) return;
 
-    setState(() => _categoryLimit += 8);
+    setState(() => _categoryStart = start + 8);
     await WidgetsBinding.instance.endOfFrame;
     if (mounted) setState(() => _loadingMoreCategories = false);
   }
 
   Widget _categoryPanel(List<ServiceCategory> categories) {
     final searching = _searchText.isNotEmpty;
-    final sorted =
-        categories
-            .where(
-              (category) =>
-                  !searching || matchesServiceCategory(category, _searchText),
-            )
-            .toList()
-          ..sort((a, b) {
-            final order = a.name.toLowerCase().compareTo(b.name.toLowerCase());
-            return _ascending ? order : -order;
-          });
-    final visible = sorted.take(_categoryLimit);
+    final sorted = ref.watch(
+      _orderedCategories((categories, _searchText, _ascending)),
+    );
+    final lastStart = sorted.isEmpty ? 0 : ((sorted.length - 1) ~/ 8) * 8;
+    final start = _categoryStart.clamp(0, lastStart);
+    final visible = sorted.skip(start).take(8);
     final scaler = MediaQuery.textScalerOf(context);
     final scale = scaler.scale(14) / 14;
     final theme = Theme.of(context);
@@ -712,7 +753,10 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
                 minimumSize: const Size(40, 44),
                 padding: const EdgeInsets.symmetric(horizontal: 6),
               ),
-              onPressed: () => setState(() => _ascending = !_ascending),
+              onPressed: () => setState(() {
+                _ascending = !_ascending;
+                _categoryStart = 0;
+              }),
               child: Text(_ascending ? 'A–Z' : 'Z–A'),
             ),
           ),
@@ -781,11 +825,16 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
               );
             },
           ),
-          if (sorted.length > _categoryLimit || _loadingMoreCategories)
+          if (start > 0)
+            TextButton(
+              onPressed: () => setState(() => _categoryStart = start - 8),
+              child: const Text('Previous categories'),
+            ),
+          if (sorted.length > start + 8 || _loadingMoreCategories)
             _CatalogActionButton(
               label: 'Show more categories',
               loading: _loadingMoreCategories,
-              onPressed: _showMoreCategories,
+              onPressed: () => _showMoreCategories(start),
             ),
         ],
       ],
@@ -839,33 +888,11 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
     final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
     final highlightHeight =
         212 + 110 * (textScale - 1).clamp(0, double.infinity);
-    final highlights = [...services]
-      ..sort((a, b) => b.upvotes.compareTo(a.upvotes));
-    final ranked =
-        services.where((service) => service.reviews.isNotEmpty).toList()
-          ..sort((a, b) {
-            final rating = b.averageRating!.compareTo(a.averageRating!);
-            return rating == 0
-                ? b.reviews.length.compareTo(a.reviews.length)
-                : rating;
-          });
-    final seenProviders = <String>{};
-    final reviewed = ranked
-        .where((service) => seenProviders.add(service.providerId))
-        .take(3)
-        .toList();
-    final prices = <String, num>{};
-    for (final service in services) {
-      for (final id in service.categoryIds) {
-        final previous = prices[id];
-        if (previous == null || service.price < previous) {
-          prices[id] = service.price;
-        }
-      }
-    }
-    final spotlights = categories
-        .where((category) => prices.containsKey(category.id))
-        .take(3);
+    final ranking = ref.watch(_ranking((services, categories)));
+    final highlights = ranking.highlights;
+    final reviewed = ranking.reviewed;
+    final prices = ranking.prices;
+    final spotlights = ranking.spotlights;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -875,7 +902,7 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
           height: highlightHeight.toDouble(),
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
-            itemCount: highlights.length > 8 ? 8 : highlights.length,
+            itemCount: highlights.length,
             separatorBuilder: (_, _) => const SizedBox(width: 10),
             itemBuilder: (context, index) => _highlight(highlights[index]),
           ),
@@ -887,7 +914,7 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
             singleLine: true,
             action: TextButton(
               onPressed: () {
-                setState(() => _categoryLimit += 8);
+                setState(() => _categoryStart = 0);
                 _scrollToTop();
               },
               child: const Text('View All'),
@@ -1143,13 +1170,13 @@ class _EcosystemPageState extends ConsumerState<EcosystemPage> {
             if (_offset > 0)
               TextButton(
                 onPressed: () =>
-                    _goToPage(_offset - EcosystemRepository.pageSize),
+                    _goToPage(_offset - EcosystemRepository.catalogPageSize),
                 child: const Text('Previous'),
               ),
             if (canGoNext)
               TextButton(
                 onPressed: () =>
-                    _goToPage(_offset + EcosystemRepository.pageSize),
+                    _goToPage(_offset + EcosystemRepository.catalogPageSize),
                 child: const Text('Next'),
               ),
           ],
@@ -1366,17 +1393,30 @@ class _ServicePage extends ConsumerStatefulWidget {
 }
 
 class _ServicePageState extends ConsumerState<_ServicePage> {
+  int _reviewOffset = 0;
+  static const _reviewPageSize = 8;
   bool _submitting = false;
   bool _sent = false;
   ServiceOffer? _draftOffer;
   String? _message;
+  EcosystemFailure? _failure;
 
   Future<void> _request([ServiceOffer? offer]) async {
+    if (_submitting || _sent) return;
     final session = ref.read(authControllerProvider).session;
-    if (session == null || _submitting || _sent) return;
+    if (session == null) {
+      setState(() {
+        _failure = const EcosystemFailure(
+          'Sign in again before applying for this service.',
+          kind: EcosystemFailureKind.signIn,
+        );
+      });
+      return;
+    }
     setState(() {
       _submitting = true;
       _message = null;
+      _failure = null;
     });
     try {
       final repository = ref.read(ecosystemRepositoryProvider);
@@ -1396,7 +1436,7 @@ class _ServicePageState extends ConsumerState<_ServicePage> {
         _message = 'Request sent to ${widget.service.provider}.';
       });
     } on EcosystemFailure catch (error) {
-      if (mounted) setState(() => _message = error.message);
+      if (mounted) setState(() => _failure = error);
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
@@ -1437,11 +1477,7 @@ class _ServicePageState extends ConsumerState<_ServicePage> {
             icon: const Icon(Icons.local_taxi_outlined),
             onPressed: widget.onBookRide,
           ),
-          IconButton(
-            tooltip: 'Notifications',
-            icon: const Icon(Icons.notifications_outlined),
-            onPressed: widget.onNotifications,
-          ),
+          NotificationBell(onPressed: widget.onNotifications),
           IconButton(
             tooltip: 'Account',
             icon: const Icon(Icons.account_circle, color: dgeGold),
@@ -1528,12 +1564,43 @@ class _ServicePageState extends ConsumerState<_ServicePage> {
                           'No reviews yet.',
                           style: TextStyle(color: colors.onSurfaceVariant),
                         ),
-                      for (final review in service.reviews)
+                      for (final review
+                          in service.reviews
+                              .skip(_reviewOffset)
+                              .take(_reviewPageSize))
                         Padding(
                           padding: const EdgeInsets.only(bottom: 8),
                           child: _ServiceReviewCard(review),
                         ),
+                      if (service.reviews.length > _reviewPageSize)
+                        OverflowBar(
+                          children: [
+                            if (_reviewOffset > 0)
+                              TextButton(
+                                onPressed: () => setState(
+                                  () => _reviewOffset -= _reviewPageSize,
+                                ),
+                                child: const Text('Previous reviews'),
+                              ),
+                            if (_reviewOffset + _reviewPageSize <
+                                service.reviews.length)
+                              TextButton(
+                                onPressed: () => setState(
+                                  () => _reviewOffset += _reviewPageSize,
+                                ),
+                                child: const Text('Next reviews'),
+                              ),
+                          ],
+                        ),
                       const SizedBox(height: 10),
+                      if (_failure case final error?)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: EcosystemErrorCard(
+                            failure: error,
+                            fallbackTitle: 'Could not send your request',
+                          ),
+                        ),
                       FilledButton(
                         style: FilledButton.styleFrom(
                           backgroundColor: dgeGold,

@@ -1,4 +1,5 @@
 import 'package:dge_app/app/theme/app_theme.dart';
+import 'package:dge_app/features/auth/presentation/email_verification.dart';
 import 'package:dge_app/features/workspace/data/workspace_api.dart';
 import 'package:dge_app/features/workspace/presentation/profile_page.dart';
 import 'package:dge_app/features/workspace/presentation/support_page.dart';
@@ -25,6 +26,7 @@ void main() {
       final dio = Dio(BaseOptions(baseUrl: 'https://example.test/v1/'));
       addTearDown(dio.close);
       var firstName = 'Sam';
+      var verificationEmails = 0;
       dio.interceptors.add(
         InterceptorsWrapper(
           onRequest: (request, handler) {
@@ -38,6 +40,9 @@ void main() {
                 'first_name': firstName = (request.data as FormData).fields
                     .firstWhere((entry) => entry.key == 'first_name')
                     .value,
+              },
+              ('POST', 'users/send_email_token') => {
+                'sent': ++verificationEmails,
               },
               ('GET', 'portfolio/get_user_portfolio') => {
                 'id': 'portfolio-1',
@@ -73,6 +78,9 @@ void main() {
         ProviderScope(
           overrides: [
             workspaceApiProvider.overrideWithValue(WorkspaceApi(dio, 'token')),
+            emailVerificationProvider.overrideWith(
+              (_) async => EmailVerificationStatus.unverified,
+            ),
           ],
           child: MaterialApp(
             theme: AppTheme.light,
@@ -83,6 +91,20 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      for (final label in [
+        'Send verification link',
+        'Resend verification link',
+      ]) {
+        final send = find.text(label);
+        await tester.ensureVisible(send);
+        await tester.tap(send);
+        await tester.pumpAndSettle();
+        expect(find.text('Verification email sent'), findsOneWidget);
+        expect(find.byType(Dialog), findsOneWidget);
+        await tester.tap(find.text('Done'));
+        await tester.pumpAndSettle();
+      }
+      expect(verificationEmails, 2);
       expect(find.text('Personal Details'), findsOneWidget);
       expect(find.text('Sam David'), findsOneWidget);
       final first = find.widgetWithText(TextField, 'Sam');

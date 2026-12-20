@@ -3,7 +3,9 @@ import 'package:flutter_riverpod/misc.dart' show FutureProviderFamily;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/widgets/dge_app_bar.dart';
+import '../data/ride_feedback.dart';
 import '../data/workspace_api.dart';
+import 'ride_feedback_drawer.dart';
 import 'ride_ui.dart';
 import 'workspace_ui.dart';
 
@@ -70,15 +72,16 @@ class RideHistory extends ConsumerStatefulWidget {
 
 class _RideHistoryState extends ConsumerState<RideHistory> {
   _TripRole _role = _TripRole.rider;
-  final _reviewed = <String>{};
 
   Future<void> _details(WorkspaceRow trip, _TripRole role) async {
+    final api = ref.read(workspaceApiProvider);
     final id = field(trip, 'id');
-    final canReview =
+    final reviewStatus =
         role == _TripRole.rider &&
-        id != null &&
-        field(trip, 'status') == 'completed' &&
-        !_reviewed.contains(id);
+            id != null &&
+            field(trip, 'status') == 'completed'
+        ? ref.read(rideFeedbackProvider).reviewed(id)
+        : null;
     final fare = _fare(trip);
     final result = await showRideDrawer<bool>(
       context,
@@ -113,43 +116,27 @@ class _RideHistoryState extends ConsumerState<RideHistory> {
               title: Text(name),
               subtitle: Text(role == _TripRole.rider ? 'Driver' : 'Rider'),
             ),
-          if (canReview)
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Rate This Ride'),
+          if (reviewStatus != null)
+            FutureBuilder<bool>(
+              future: reviewStatus,
+              builder: (context, status) => status.data == false
+                  ? FilledButton(
+                      onPressed: () => Navigator.pop(context, true),
+                      child: const Text('Rate This Ride'),
+                    )
+                  : const SizedBox.shrink(),
             ),
         ],
       ),
     );
-    if (!mounted || result != true || !canReview) return;
-    final saved = await workspaceDrawer<bool>(
-      context,
-      WorkspaceForm(
-        title: 'Rate This Ride',
-        fields: const ['Rating', 'Comment (optional)'],
-        choices: const {
-          'Rating': ['1', '2', '3', '4', '5'],
-        },
-        button: 'Submit Review',
-        submit: (values) async {
-          final rating = int.tryParse(values['Rating']!);
-          if (rating == null || rating < 1 || rating > 5) {
-            throw const WorkspaceFailure('Choose a rating from 1 to 5.');
-          }
-          await ref
-              .read(workspaceApiProvider)
-              .write(
-                'drivers/trips/${Uri.encodeComponent(id)}/review',
-                data: {
-                  'rating': rating,
-                  'comment': values['Comment (optional)']!,
-                },
-              );
-        },
-      ),
-    );
+    if (!mounted ||
+        result != true ||
+        reviewStatus == null ||
+        !identical(api, ref.read(workspaceApiProvider))) {
+      return;
+    }
+    final saved = await showRideFeedback(context, api: api, trip: trip);
     if (mounted && saved == true) {
-      setState(() => _reviewed.add(id));
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('Ride review submitted.')));
@@ -214,7 +201,7 @@ class _RideHistoryState extends ConsumerState<RideHistory> {
         ),
       ),
       children: trips.when(
-        loading: () => [const LinearProgressIndicator(minHeight: 2)],
+        loading: () => [const LinearProgressIndicator()],
         error: (error, _) => [
           WorkspaceError(error, () => ref.invalidate(provider)),
         ],

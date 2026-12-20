@@ -1,0 +1,29 @@
+# Scaling Ecosystem discovery
+
+## What ships in Flutter
+
+Opening Discover Services requests approved services from the existing services/services/ endpoint with limit 25. The app displays up to 24 records per browse page. The 25th row signals that Next is available. Next advances by 24 so that row becomes the first result on the following page. An exact multiple of 24 ends without an extra empty page when the dataset is stable. Riverpod keys each request by search, category, type and offset and disposes unused pages. Search waits 260 ms after typing stops. These limits apply to public browsing independently of provider portfolio pagination.
+
+Unfiltered discovery asks the backend for its existing trending order (descending upvotes), so an older popular service can make the first page. Filtered browsing uses the backend's default order. From the first 24 candidates Flutter builds three sections:
+
+| Section | Selection | Reason and limit |
+| --- | --- | --- |
+| Verified Highlights | Up to eight services by votes descending, then ID ascending | Keeps a stable order for ties within a response. Eligibility comes from approved service status. |
+| Top Rated & Reviews | Up to three distinct providers. Score each candidate with (sum of stars + 20) / (review count + 5), breaking ties by review count descending then service ID ascending. | Five prior ratings of four stars moderate very small samples. A single five-star review scores 4.17 while twenty averaging 4.5 score 4.4. Displayed stars remain the actual mean. Reviews currently come from provider portfolios and the same provider appears once. |
+| Category Spotlights | First three categories in API order represented in the candidates, with the minimum listed price observed for each | Categories with no matching candidates have no reliable price in this response. The displayed price is a sample minimum. |
+
+Ranking and category ordering use auto-disposed derived providers. Rebuilding the screen or paging through categories reuses the current derived lists. New API snapshots recompute them. Filtering or reversing the category order recomputes the category list. The category strip builds chips on demand, the category grid displays eight at a time and service details display eight reviews at a time. Pagination bounds widget construction. The current API still transfers the full category collection and embeds portfolio reviews before Flutter can page them. A single very large portfolio can therefore dominate latency and memory.
+
+## Backend delivery priorities
+
+1. **Bound the payload first.** Introduce a versioned service summary containing ID, title, provider summary, category IDs, price and currency, thumbnail URL, vote count, rating sum/count and one public review preview. Deliver full service details on tap. Provide paginated public provider reviews and paginated category search with counts. Enforce maximum limits on the server. Flutter can then search categories remotely and fetch reviews as pages open. Keep the existing response available during migration.
+2. **Return discovery sections computed across the eligible catalog.** A discovery endpoint can return eight highlights, three distinct top providers and three category spotlights in one response. Apply moderation, visibility, location and currency filters before ranking. Compute spotlight minimum prices over all eligible listings in that category. Define the price basis consistently for discounted services. Maintain provider rating totals once per review ID, including edits and removals. Include ranking version and snapshot time so changes can be evaluated and rolled back.
+3. **Replace deep offsets with opaque cursors.** Return items and next_cursor. For trending, order by votes descending then unique service ID ascending. The next query seeks after that exact pair. Bind the cursor to sort, filters and ranking snapshot. A snapshot prevents a vote change from making an item jump between pages during browsing. Provide a recoverable expired-cursor response so the client can refresh from page one.
+4. **Index and measure the actual queries.** For PostgreSQL, evaluate a partial index on (upvotes DESC, id ASC) for approved listings, an equivalent creation-time index for newest, and indexes starting with category ID on the association table and provider ID on reviews. Evaluate a text-search index matching the actual search operator. Compare query plans on production-shaped staging data, including a popular category and a provider with unusually many reviews. Avoid full portfolio joins on the listing path.
+5. **Cache summaries with explicit freshness rules.** Cache bounded discovery sections by eligibility filters, currency and ranking version. Invalidate affected entries after approval, moderation, repricing or review changes. Coalesce concurrent cache misses. Serve thumbnails from size-specific URLs. Keep personalized or access-controlled responses isolated from shared caches.
+
+## How to verify capacity
+
+Seed staging with at least one million listings, skewed category sizes, repeated providers and a long review history. Exercise cold and warm discovery, rapid searches, deep paging, refreshes, and simultaneous review updates. Measure API p50/p95/p99, query rows scanned, response bytes, cache hit rate and errors. On a lower-end physical Android phone profile first usable content, frame times and peak memory after 100 page changes. Verify memory settles after leaving discovery. Compare against agreed latency and memory budgets before claiming a capacity target.
+
+Check page boundaries at 0, 23, 24, 25 and 48 rows. Check ties, provider deduplication, deleted reviews, hidden services and refresh while a search is outstanding. After the backend migration, compare old and new section results on the same snapshot. Roll out the versioned endpoint gradually and monitor errors, empty results and booking conversion.

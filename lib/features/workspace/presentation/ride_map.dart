@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:ui' as ui;
+import 'dart:math' as math;
 
 import 'package:flutter_map/flutter_map.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart' as google;
@@ -10,6 +10,9 @@ import '../../../core/widgets/dge_app_bar.dart';
 import '../data/google_ride_maps.dart';
 
 typedef RideDriverPin = ({String id, String label, LatLng point});
+
+const _carAsset = 'assets/rides/car_marker.png';
+const _carSize = Size(48, 58);
 
 class RideMap extends StatefulWidget {
   const RideMap({
@@ -54,73 +57,38 @@ class RideMap extends StatefulWidget {
 }
 
 class _RideMapState extends State<RideMap> {
+  static final _carIcon = google.AssetMapBitmap(
+    _carAsset,
+    width: _carSize.width,
+    height: _carSize.height,
+  );
   final _controller = MapController();
-  google.BitmapDescriptor? _carIcon;
-  bool _creatingCar = false;
   google.GoogleMapController? _googleController;
   LatLng? _cameraCenter;
   bool? _dark;
-
-  Future<void> _prepareCarIcon() async {
-    if (!googleRideMapEnabled ||
-        _creatingCar ||
-        _carIcon != null ||
-        (widget.driver == null && widget.nearbyDrivers.isEmpty)) {
-      return;
-    }
-    _creatingCar = true;
-    final painter = TextPainter(
-      text: TextSpan(
-        text: String.fromCharCode(Icons.local_taxi.codePoint),
-        style: const TextStyle(
-          fontSize: 41,
-          color: Colors.white,
-          fontFamily: 'MaterialIcons',
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder);
-    const center = Offset(34, 34);
-    canvas
-      ..drawCircle(center, 34, Paint()..color = Colors.white)
-      ..drawCircle(center, 30, Paint()..color = dgeGold);
-    painter.paint(
-      canvas,
-      center - Offset(painter.width / 2, painter.height / 2),
-    );
-    painter.dispose();
-    final picture = recorder.endRecording();
-    final image = await picture.toImage(68, 68);
-    try {
-      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-      if (mounted && bytes != null) {
-        setState(
-          () => _carIcon = google.BitmapDescriptor.bytes(
-            bytes.buffer.asUint8List(),
-            width: 34,
-            height: 34,
-          ),
-        );
-      }
-    } finally {
-      image.dispose();
-      picture.dispose();
-    }
-  }
+  LatLng? _bearingOrigin;
+  double _driverBearing = 0;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _dark ??= Theme.of(context).brightness == Brightness.dark;
-    unawaited(_prepareCarIcon());
   }
 
   @override
   void didUpdateWidget(covariant RideMap oldWidget) {
     super.didUpdateWidget(oldWidget);
-    unawaited(_prepareCarIcon());
+    final point = widget.driver;
+    final origin = _bearingOrigin ?? oldWidget.driver;
+    if (point == null || origin == null) {
+      _bearingOrigin = point;
+      _driverBearing = 0;
+    } else if (const Distance().as(LengthUnit.Meter, origin, point) >= 10) {
+      _driverBearing = (const Distance().bearing(origin, point) + 360) % 360;
+      _bearingOrigin = point;
+    } else {
+      _bearingOrigin ??= origin;
+    }
     final firstRoute = oldWidget.route.isEmpty && widget.route.isNotEmpty;
     final firstDriver = oldWidget.driver == null && widget.driver != null;
     if ((firstRoute || firstDriver) && widget.onTap == null) {
@@ -175,6 +143,7 @@ class _RideMapState extends State<RideMap> {
     String label,
     double hue, {
     bool car = false,
+    double rotation = 0,
     VoidCallback? onTap,
   }) => google.Marker(
     markerId: google.MarkerId(id),
@@ -182,14 +151,47 @@ class _RideMapState extends State<RideMap> {
     onTap: onTap,
     consumeTapEvents: onTap != null,
     zIndexInt: car ? 1 : 0,
+    flat: car,
+    rotation: rotation,
     infoWindow: google.InfoWindow(title: label),
-    anchor: car && _carIcon != null
-        ? const Offset(.5, .5)
-        : const Offset(.5, 1),
-    icon:
-        (car ? _carIcon : null) ??
-        google.BitmapDescriptor.defaultMarkerWithHue(hue),
+    anchor: car ? const Offset(.5, .5) : const Offset(.5, 1),
+    icon: car ? _carIcon : google.BitmapDescriptor.defaultMarkerWithHue(hue),
   );
+
+  Marker _rasterCar(
+    LatLng point,
+    String label, {
+    double rotation = 0,
+    VoidCallback? onTap,
+  }) {
+    final image = Transform.rotate(
+      angle: rotation * math.pi / 180,
+      child: Image.asset(
+        _carAsset,
+        width: _carSize.width,
+        height: _carSize.height,
+        excludeFromSemantics: true,
+      ),
+    );
+    return Marker(
+      point: point,
+      width: _carSize.width,
+      height: _carSize.height,
+      child: Tooltip(
+        message: label,
+        child: onTap == null
+            ? image
+            : Semantics(
+                button: true,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onTap,
+                  child: image,
+                ),
+              ),
+      ),
+    );
+  }
 
   Widget _nativeMap(List<LatLng> points) => Stack(
     children: [
@@ -234,7 +236,14 @@ class _RideMapState extends State<RideMap> {
             if (widget.destination case final point?)
               _marker('destination', point, 'Destination', 0),
             if (widget.driver case final point?)
-              _marker('driver', point, widget.driverLabel, 43, car: true),
+              _marker(
+                'driver',
+                point,
+                widget.driverLabel,
+                43,
+                car: true,
+                rotation: _driverBearing,
+              ),
             for (final driver in widget.nearbyDrivers)
               _marker(
                 'nearby-${driver.id}',
@@ -385,43 +394,18 @@ class _RideMapState extends State<RideMap> {
                           ),
                         ),
                       for (final driver in widget.nearbyDrivers)
-                        Marker(
-                          point: driver.point,
-                          width: 44,
-                          height: 44,
-                          child: Tooltip(
-                            message: driver.label,
-                            child: IconButton.filled(
-                              onPressed: widget.onDriverTap == null
-                                  ? null
-                                  : () => widget.onDriverTap!(driver.id),
-                              style: IconButton.styleFrom(
-                                backgroundColor: dgeGold,
-                                disabledBackgroundColor: dgeGold,
-                                foregroundColor: Colors.white,
-                                disabledForegroundColor: Colors.white,
-                              ),
-                              icon: const Icon(Icons.local_taxi, size: 21),
-                            ),
-                          ),
+                        _rasterCar(
+                          driver.point,
+                          driver.label,
+                          onTap: widget.onDriverTap == null
+                              ? null
+                              : () => widget.onDriverTap!(driver.id),
                         ),
                       if (widget.driver case final point?)
-                        Marker(
-                          point: point,
-                          child: Tooltip(
-                            message: widget.driverLabel,
-                            child: Container(
-                              decoration: const BoxDecoration(
-                                color: dgeGold,
-                                shape: BoxShape.circle,
-                              ),
-                              child: const Icon(
-                                Icons.local_taxi,
-                                color: Colors.white,
-                                size: 19,
-                              ),
-                            ),
-                          ),
+                        _rasterCar(
+                          point,
+                          widget.driverLabel,
+                          rotation: _driverBearing,
                         ),
                     ],
                   ),

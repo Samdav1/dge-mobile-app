@@ -17,9 +17,15 @@ class SignInFailureDrawer extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return _FeedbackBody(
-      icon: Icons.gpp_bad_outlined,
-      iconColor: colors.onErrorContainer,
-      iconBackground: colors.errorContainer,
+      badge: CircleAvatar(
+        radius: 28,
+        backgroundColor: colors.errorContainer,
+        child: Icon(
+          Icons.gpp_bad_outlined,
+          size: 30,
+          color: colors.onErrorContainer,
+        ),
+      ),
       title: 'Unable to Sign In',
       children: [
         Card(
@@ -72,6 +78,7 @@ class SignInSuccessDrawer extends StatefulWidget {
 
 class _SignInSuccessDrawerState extends State<SignInSuccessDrawer> {
   static const _delay = Duration(seconds: 5);
+  static const _actionGold = Color(0xFFB88A1E);
   Timer? _timer;
   bool _switching = false;
   bool _switchFailed = false;
@@ -114,56 +121,101 @@ class _SignInSuccessDrawerState extends State<SignInSuccessDrawer> {
 
   @override
   Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final muted = dark
+        ? theme.colorScheme.onSurfaceVariant
+        : const Color(0xFF6B7280);
     return PopScope(
       canPop: false,
       child: _FeedbackBody(
-        icon: Icons.check_circle,
-        iconColor: dark ? const Color(0xFF88DDA9) : const Color(0xFF137139),
-        iconBackground: dark
-            ? const Color(0xFF164C33)
-            : const Color(0xFFE9F8EF),
-        title: 'Login Successful!',
-        subtitle: 'Welcome back!',
-        children: [
-          Card(
-            margin: EdgeInsets.zero,
-            child: ListTile(
-              leading: const CircleAvatar(child: Icon(Icons.person_outline)),
-              title: const Text('Signed in as'),
-              subtitle: Text(widget.identifier),
-            ),
+        badge: CircleAvatar(
+          radius: 28,
+          backgroundColor: dark
+              ? const Color(0xFF164C33)
+              : const Color(0xFFECFDF5),
+          child: const CircleAvatar(
+            radius: 16,
+            backgroundColor: Color(0xFF059669),
+            child: Icon(Icons.check_rounded, color: Colors.white, size: 21),
           ),
+        ),
+        title: 'Login Successful!',
+        subtitle: Text(
+          'Welcome back!',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+        ),
+        children: [
+          _SignedInAccount(identifier: widget.identifier, muted: muted),
           const SizedBox(height: 18),
           if (!_switching && !_switchFailed) ...[
-            const Text('Redirecting to Ecosystem…'),
-            const SizedBox(height: 6),
+            Text(
+              'Redirecting to Ecosystem…',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: muted,
+                fontSize: 12,
+              ),
+            ),
+            const SizedBox(height: 8),
             TweenAnimationBuilder<double>(
               tween: Tween(begin: 0, end: 1),
               duration: _delay,
               builder: (context, value, _) => LinearProgressIndicator(
                 value: value,
-                color: dgeGold,
-                borderRadius: BorderRadius.circular(8),
+                color: _actionGold,
+                backgroundColor: dark
+                    ? theme.colorScheme.surfaceContainerHighest
+                    : const Color(0xFFF1EFEA),
+                trackGap: 0,
+                stopIndicatorRadius: 0,
+                borderRadius: BorderRadius.circular(2),
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 16),
           ],
           if (_switchFailed)
-            const Text('Could not switch accounts. Please try again.'),
-          _GoldAction(
-            icon: Icons.arrow_forward,
-            label: 'Enter DGE SPACE',
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text(
+                'Could not switch accounts. Please try again.',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(color: muted),
+              ),
+            ),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: _actionGold,
+              foregroundColor: Colors.white,
+              minimumSize: const Size.fromHeight(48),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
             onPressed: _switching ? null : _enter,
+            iconAlignment: IconAlignment.end,
+            icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+            label: const Text('Enter DGE SPACE'),
           ),
-          const SizedBox(height: 8),
-          OutlinedButton(
-            onPressed: _switching ? null : _switch,
-            child: ButtonLoadingLabel(
-              loading: _switching,
-              filled: false,
-              icon: Icons.switch_account_outlined,
-              label: 'Switch Account',
+          const SizedBox(height: 4),
+          Align(
+            alignment: Alignment.center,
+            child: TextButton(
+              style: TextButton.styleFrom(
+                foregroundColor: muted,
+                textStyle: theme.textTheme.labelLarge?.copyWith(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              onPressed: _switching ? null : _switch,
+              child: ButtonLoadingLabel(
+                loading: _switching,
+                filled: false,
+                spinnerColor: muted,
+                label: 'Switch Account',
+              ),
             ),
           ),
         ],
@@ -172,21 +224,92 @@ class _SignInSuccessDrawerState extends State<SignInSuccessDrawer> {
   }
 }
 
+class _SignedInAccount extends StatelessWidget {
+  const _SignedInAccount({required this.identifier, required this.muted});
+
+  final String identifier;
+  final Color muted;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final initial = identifier.trim().characters.firstOrNull;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: dark
+            ? theme.colorScheme.surfaceContainer
+            : const Color(0xFFF8F7F4),
+        border: Border.all(
+          color: dark
+              ? theme.colorScheme.outlineVariant
+              : const Color(0xFFECE8E1),
+        ),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          spacing: 12,
+          children: [
+            ExcludeSemantics(
+              child: CircleAvatar(
+                radius: 20,
+                backgroundColor: dark
+                    ? const Color(0xFF493814)
+                    : const Color(0xFFFDF6E3),
+                foregroundColor: dark
+                    ? const Color(0xFFF5D991)
+                    : const Color(0xFF92660A),
+                child: Text(
+                  initial?.toUpperCase() ?? '?',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 3,
+                children: [
+                  Text(
+                    'SIGNED IN AS',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: muted,
+                      fontSize: 11,
+                    ),
+                  ),
+                  Text(
+                    identifier,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: dark
+                          ? theme.colorScheme.onSurface
+                          : const Color(0xFF18181B),
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _FeedbackBody extends StatelessWidget {
   const _FeedbackBody({
-    required this.icon,
-    required this.iconColor,
-    required this.iconBackground,
+    required this.badge,
     required this.title,
     required this.children,
     this.subtitle,
   });
 
-  final IconData icon;
-  final Color iconColor;
-  final Color iconBackground;
+  final Widget badge;
   final String title;
-  final String? subtitle;
+  final Widget? subtitle;
   final List<Widget> children;
 
   @override
@@ -199,25 +322,14 @@ class _FeedbackBody extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Center(
-              child: CircleAvatar(
-                radius: 28,
-                backgroundColor: iconBackground,
-                child: Icon(icon, size: 30, color: iconColor),
-              ),
-            ),
+            Center(child: badge),
             const SizedBox(height: 12),
             Text(
               title,
               style: theme.textTheme.titleLarge,
               textAlign: TextAlign.center,
             ),
-            if (subtitle case final text?)
-              Text(
-                text,
-                textAlign: TextAlign.center,
-                style: TextStyle(color: iconColor),
-              ),
+            ?subtitle,
             const SizedBox(height: 18),
             ...children,
           ],

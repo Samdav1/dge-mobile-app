@@ -8,13 +8,16 @@ import 'package:dge_app/features/auth/domain/entities/auth_failure.dart';
 import 'package:dge_app/features/auth/domain/entities/auth_session.dart';
 import 'package:dge_app/features/auth/domain/repositories/auth_repository.dart';
 import 'package:dge_app/features/auth/presentation/auth_controller.dart';
+import 'package:dge_app/features/auth/presentation/pages/sign_in_feedback.dart';
 import 'package:dge_app/features/ecosystem/domain/ecosystem_repository.dart';
 import 'package:dge_app/features/ecosystem/presentation/account_page.dart';
 import 'package:dge_app/features/ecosystem/presentation/ecosystem_providers.dart';
+import 'package:dge_app/features/ecosystem/presentation/listing_image_field.dart';
 import 'package:dge_app/features/ecosystem/presentation/post_job_drawer.dart';
 import 'package:dge_app/features/workspace/data/workspace_api.dart';
 import 'package:dge_app/features/workspace/presentation/workspace_ui.dart';
 import 'package:dio/dio.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -27,6 +30,12 @@ class _CatalogRepository extends Mock implements EcosystemRepository;
 void main() {
   setUpAll(() {
     registerFallbackValue(const AuthCredentials(email: '', password: ''));
+    registerFallbackValue((
+      filename: 'cover.png',
+      mimeType: 'image/png',
+      length: 0,
+      openRead: () => const Stream<List<int>>.empty(),
+    ));
   });
 
   testWidgets('signs in with the form values and signs out', (tester) async {
@@ -44,10 +53,15 @@ void main() {
     final workspace = Dio(BaseOptions(baseUrl: 'https://example.test/'));
     addTearDown(workspace.close);
     RequestOptions? pointsPurchase;
+    var verificationEmails = 0;
     workspace.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) {
           if (options.path == 'points/buy/wallet') pointsPurchase = options;
+          if (options.path == 'users/send_email_token' &&
+              options.method == 'POST') {
+            verificationEmails++;
+          }
           handler.resolve(
             Response<Object?>(
               requestOptions: options,
@@ -55,6 +69,7 @@ void main() {
                 'users/me' => {
                   'username': 'samdav',
                   'email': 'sam@example.com',
+                  'email_verified': false,
                   'status': 'active',
                   'country': 'Nigeria',
                   'state': 'Lagos',
@@ -107,21 +122,47 @@ void main() {
       minCents: 350000,
       maxCents: 500000,
     );
+    var postAttempts = 0;
     const jobLocation = (country: 'Nigeria', state: 'Lagos', city: 'Ikeja');
+    const jobCoverPath = 'jobs/uploaded-cover.png';
+    final coverAsset = await rootBundle.load('assets/auth/dge-mark.png');
+    final coverBytes = coverAsset.buffer.asUint8List(
+      coverAsset.offsetInBytes,
+      coverAsset.lengthInBytes,
+    );
+    final covers = [
+      for (final name in ['cover.png', 'replacement.png', 'final-cover.png'])
+        XFile.fromData(coverBytes, path: name, name: name),
+    ].iterator;
+    final uploadedImages = <ServiceImage>[];
+    when(() => catalog.uploadJobImage('access', any<ServiceImage>()))
+        .thenAnswer((invocation) async {
+          uploadedImages.add(invocation.positionalArguments[1] as ServiceImage);
+          return jobCoverPath;
+        });
     when(
       () => catalog.postJob(
         'access',
         newJob,
         location: jobLocation,
         paymentMethod: 'cash',
+        imagePath: jobCoverPath,
       ),
-    ).thenAnswer((_) async {});
+    ).thenAnswer((_) async {
+      if (++postAttempts == 1) {
+        throw const EcosystemFailure(
+          'Review these fields and try again: Maximum budget.',
+          kind: EcosystemFailureKind.validation,
+        );
+      }
+    });
     const newService = (
       name: 'Weekly office cleaning',
       description: 'Scheduled office cleaning for teams and shared workplaces.',
       price: 2500.0,
       type: 'physical',
     );
+    var serviceAttempts = 0;
     final saveService = Completer<void>();
     when(
       () => catalog.saveService(
@@ -131,7 +172,16 @@ void main() {
         discountPercent: 10,
         keywords: 'office, cleaning',
       ),
-    ).thenAnswer((_) => saveService.future);
+    ).thenAnswer((_) async {
+      if (++serviceAttempts == 1) {
+        throw const EcosystemFailure(
+          'This took longer than expected. '
+          'Check your connection and try again.',
+          kind: EcosystemFailureKind.timeout,
+        );
+      }
+      await saveService.future;
+    });
     const service = CatalogService(
       id: 'service',
       providerId: 'provider',
@@ -143,8 +193,15 @@ void main() {
       categoryIds: ['clean'],
       reviews: [ServiceReview(5, 'Arrived on time')],
     );
-    when(() => catalog.requestService('access', service))
-        .thenAnswer((_) async {});
+    var applications = 0;
+    when(() => catalog.requestService('access', service)).thenAnswer((_) async {
+      if (++applications == 1) {
+        throw const EcosystemFailure(
+          'Verify your identity in Profile & Settings before applying.',
+          kind: EcosystemFailureKind.access,
+        );
+      }
+    });
     when(() => catalog.ownedServices('access', 0)).thenAnswer(
       (_) async => const [
         (
@@ -272,6 +329,10 @@ void main() {
         overrides: [
           authRepositoryProvider.overrideWithValue(repository),
           ecosystemRepositoryProvider.overrideWithValue(catalog),
+          listingImagePickerProvider.overrideWithValue((_) async {
+            covers.moveNext();
+            return covers.current;
+          }),
           workspaceApiProvider.overrideWithValue(
             WorkspaceApi(workspace, 'access'),
           ),
@@ -305,7 +366,48 @@ void main() {
     expect(submitted.email, 'sam@example.com');
     expect(submitted.password, 'test password');
     expect(find.text('Login Successful!'), findsOneWidget);
-    await tester.tap(find.text('Enter DGE SPACE'));
+    final sheet = find.byType(SignInSuccessDrawer);
+    expect(
+      find.descendant(of: sheet, matching: find.text('SIGNED IN AS')),
+      findsOneWidget,
+    );
+    final redirectLine = tester.getSize(
+      find.descendant(
+        of: sheet,
+        matching: find.byType(LinearProgressIndicator),
+      ),
+    );
+    expect(redirectLine.height, 1);
+    expect(redirectLine.width, greaterThan(220));
+    final enter = find.text('Enter DGE SPACE');
+    final arrow = find.descendant(
+      of: sheet,
+      matching: find.byIcon(Icons.arrow_forward_rounded),
+    );
+    expect(tester.getCenter(arrow).dx, greaterThan(tester.getCenter(enter).dx));
+    expect(find.widgetWithText(TextButton, 'Switch Account'), findsOneWidget);
+    await tester.tap(enter);
+    await tester.pumpAndSettle();
+    final verificationTitle = find.text('Verify your email');
+    final verificationDialog = find.ancestor(
+      of: verificationTitle,
+      matching: find.byType(Dialog),
+    );
+    expect(verificationDialog, findsOneWidget);
+    final verificationContent = find.descendant(
+      of: verificationDialog,
+      matching: find.byType(SingleChildScrollView),
+    );
+    expect(tester.getCenter(verificationContent), const Offset(195, 422));
+    final dialog = tester.element(verificationDialog);
+    await tester.tap(find.text('Send verification link'));
+    await tester.pumpAndSettle();
+    expect(verificationEmails, 1);
+    expect(verificationTitle, findsNothing);
+    expect(tester.element(find.byType(Dialog)), same(dialog));
+    expect(find.text('Verification email sent'), findsOneWidget);
+    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
     expect(find.text('Discover Services'), findsOneWidget);
     final navigation = tester.widget<NavigationBar>(find.byType(NavigationBar));
@@ -350,8 +452,17 @@ void main() {
     await tester.ensureVisible(find.text('Apply'));
     await tester.tap(find.text('Apply'));
     await tester.pumpAndSettle();
+    expect(find.text('Action unavailable').hitTestable(), findsOneWidget);
+    expect(
+      find.text('Verify your identity in Profile & Settings before applying.'),
+      findsOneWidget,
+    );
+    await tester.ensureVisible(find.text('Apply'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply'));
+    await tester.pumpAndSettle();
     expect(find.text('Request sent to Sam.'), findsOneWidget);
-    verify(() => catalog.requestService('access', service)).called(1);
+    verify(() => catalog.requestService('access', service)).called(2);
     await tester.pageBack();
     await tester.pumpAndSettle();
     await tester.tap(find.text('My Jobs'));
@@ -404,6 +515,12 @@ void main() {
     );
     final create = find.text('Create Service');
     await tester.ensureVisible(create);
+    await tester.tap(create);
+    await tester.pumpAndSettle();
+    expect(find.text('Request timed out').hitTestable(), findsOneWidget);
+    expect(find.text(newService.name), findsOneWidget);
+    await tester.ensureVisible(create);
+    await tester.pumpAndSettle();
     await tester.tap(create);
     await tester.pump();
     expect(find.bySemanticsLabel('Loading Create Service'), findsOneWidget);
@@ -489,9 +606,44 @@ void main() {
       matching: find.text('Post Job'),
     );
     await tester.ensureVisible(publish);
-    expect(find.text('Choose cover image').hitTestable(), findsOneWidget);
+    final chooseCover = find.text('Choose cover image');
+    expect(chooseCover.hitTestable(), findsOneWidget);
+    await tester.tap(chooseCover);
+    await tester.pumpAndSettle();
+    final coverPreview = find.byWidgetPredicate(
+      (widget) =>
+          widget is Image && widget.semanticLabel == 'Selected job cover image',
+    );
+    await tester.ensureVisible(coverPreview);
+    expect(coverPreview.hitTestable(), findsOneWidget);
+    expect(find.text('cover.png'), findsOneWidget);
+    final replaceCover = find.text('Replace image');
+    await tester.ensureVisible(replaceCover);
+    await tester.tap(replaceCover);
+    await tester.pumpAndSettle();
+    expect(find.text('cover.png'), findsNothing);
+    expect(find.text('replacement.png'), findsOneWidget);
+
+    final removeCover = find.text('Remove image');
+    await tester.ensureVisible(removeCover);
+    await tester.tap(removeCover);
+    await tester.pumpAndSettle();
+    expect(coverPreview, findsNothing);
+    await tester.ensureVisible(chooseCover);
+    await tester.tap(chooseCover);
+    await tester.pumpAndSettle();
+    expect(find.text('final-cover.png'), findsOneWidget);
+    expect(uploadedImages, isEmpty);
+
+    await tester.ensureVisible(publish);
     await tester.tap(publish);
     tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(find.text('Check your details').hitTestable(), findsOneWidget);
+    expect(find.text(newJob.title), findsOneWidget);
+    await tester.ensureVisible(publish);
+    await tester.pumpAndSettle();
+    await tester.tap(publish);
     await tester.pumpAndSettle();
     expect(find.text('Job posted.'), findsOneWidget);
     verify(
@@ -500,8 +652,10 @@ void main() {
         newJob,
         location: jobLocation,
         paymentMethod: 'cash',
+        imagePath: jobCoverPath,
       ),
-    ).called(1);
+    ).called(2);
+    expect(uploadedImages.map((image) => image.filename), ['final-cover.png']);
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(RefreshIndicator), const Offset(0, -500));

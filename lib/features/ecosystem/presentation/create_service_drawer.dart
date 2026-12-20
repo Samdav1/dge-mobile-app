@@ -1,4 +1,4 @@
-import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,7 +10,9 @@ import '../../../core/widgets/dge_app_bar.dart';
 import '../../../core/widgets/dge_drawer_handle.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../domain/ecosystem_repository.dart';
+import 'ecosystem_error_card.dart';
 import 'ecosystem_providers.dart';
+import 'listing_image_field.dart';
 import 'service_category_picker.dart';
 
 class CreateServiceDrawer extends ConsumerStatefulWidget {
@@ -47,9 +49,9 @@ class _CreateServiceDrawerState extends ConsumerState<CreateServiceDrawer> {
   bool _discount = false;
   bool _picking = false;
   bool _busy = false;
-  String? _error;
+  EcosystemFailure? _error;
   String? _imageError;
-  ServiceImage? _image;
+  ({ServiceImage upload, Uint8List preview})? _image;
 
   @override
   void dispose() {
@@ -65,34 +67,39 @@ class _CreateServiceDrawerState extends ConsumerState<CreateServiceDrawer> {
       _imageError = null;
     });
     try {
-      final file = await openFile(
-        acceptedTypeGroups: [
-          XTypeGroup(
-            label: 'Service images',
-            extensions: _imageTypes.keys.toList(),
-            mimeTypes: _imageTypes.values.toSet().toList(),
-            uniformTypeIdentifiers: const [
-              'public.jpeg',
-              'public.png',
-              'org.webmproject.webp',
-              'com.compuserve.gif',
-            ],
-          ),
-        ],
-      );
+      final file = await ref.read(listingImagePickerProvider)([
+        XTypeGroup(
+          label: 'Service images',
+          extensions: _imageTypes.keys.toList(),
+          mimeTypes: _imageTypes.values.toSet().toList(),
+          uniformTypeIdentifiers: const [
+            'public.jpeg',
+            'public.png',
+            'org.webmproject.webp',
+            'com.compuserve.gif',
+          ],
+        ),
+      ]);
       if (file == null || !mounted) return;
       final mimeType = _imageTypes[file.name.split('.').last.toLowerCase()];
-      final length = await file.length();
+      if (mimeType == null) {
+        setState(() => _imageError = 'Choose a JPG, PNG, WebP, or GIF image.');
+        return;
+      }
+      final bytes = await file.readAsBytes();
       if (!mounted) return;
       setState(() {
-        if (mimeType == null || length == 0) {
+        if (bytes.isEmpty) {
           _imageError = 'Choose a JPG, PNG, WebP, or GIF image.';
         } else {
           _image = (
-            filename: file.name,
-            mimeType: mimeType,
-            length: length,
-            openRead: file.openRead,
+            preview: bytes,
+            upload: (
+              filename: file.name,
+              mimeType: mimeType,
+              length: bytes.length,
+              openRead: file.openRead,
+            ),
           );
         }
       });
@@ -109,6 +116,7 @@ class _CreateServiceDrawerState extends ConsumerState<CreateServiceDrawer> {
     FocusScope.of(context).unfocus();
     final invalid = form.validateGranularly();
     if (invalid.isNotEmpty) {
+      if (_error != null) setState(() => _error = null);
       await Scrollable.ensureVisible(
         invalid.first.context,
         duration: const Duration(milliseconds: 220),
@@ -119,7 +127,12 @@ class _CreateServiceDrawerState extends ConsumerState<CreateServiceDrawer> {
     form.save();
     final session = ref.read(authControllerProvider).session;
     if (session == null) {
-      setState(() => _error = 'Sign in to create a service.');
+      setState(
+        () => _error = const EcosystemFailure(
+          'Sign in to create a service.',
+          kind: EcosystemFailureKind.signIn,
+        ),
+      );
       return;
     }
     final keywords = _keywords.text
@@ -145,11 +158,11 @@ class _CreateServiceDrawerState extends ConsumerState<CreateServiceDrawer> {
             categoryId: _categoryId,
             discountPercent: _discount ? _decimal(_percent.text) : null,
             keywords: keywords.isEmpty ? null : keywords,
-            image: _image,
+            image: _image?.upload,
           );
       if (mounted) Navigator.pop(context, true);
     } on EcosystemFailure catch (error) {
-      if (mounted) setState(() => _error = error.message);
+      if (mounted) setState(() => _error = error);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -327,7 +340,10 @@ class _CreateServiceDrawerState extends ConsumerState<CreateServiceDrawer> {
                           if (_error case final error?)
                             Padding(
                               padding: const EdgeInsets.only(bottom: 12),
-                              child: _errorText(error),
+                              child: EcosystemErrorCard(
+                                failure: error,
+                                fallbackTitle: 'Could not save your service',
+                              ),
                             ),
                           FilledButton(
                             style: FilledButton.styleFrom(
@@ -398,99 +414,36 @@ class _CreateServiceDrawerState extends ConsumerState<CreateServiceDrawer> {
 
   Widget _imageField() {
     final image = _image;
+    final enabled = !_busy && !_picking;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        CustomPaint(
-          foregroundPainter: const _ImageUploadBorder(),
-          child: TextButton(
-            onPressed: _busy || _picking ? null : _pickImage,
-            style: TextButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 12),
-              minimumSize: const Size(0, 126),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-            child: Column(
-              children: [
-                CircleAvatar(
-                  backgroundColor: dgeGold.withValues(alpha: .12),
-                  foregroundColor: dgeGold,
-                  child: const Icon(Icons.file_upload_outlined),
-                ),
-                const SizedBox(height: 8),
-                ButtonLoadingLabel(
-                  label: image == null ? 'Upload image' : 'Replace image',
-                  loading: _picking,
-                  filled: false,
-                ),
-                if (image != null)
-                  Text(
-                    image.filename,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-              ],
-            ),
-          ),
+        ListingImageField(
+          chooseLabel: 'Upload image',
+          previewLabel: 'Selected service image',
+          selection: image == null
+              ? null
+              : (bytes: image.preview, filename: image.upload.filename),
+          picking: _picking,
+          onPick: enabled ? _pickImage : null,
+          onRemove: enabled
+              ? () => setState(() {
+                  _image = null;
+                  _imageError = null;
+                })
+              : null,
         ),
-        if (image != null)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton(
-              onPressed: _busy || _picking
-                  ? null
-                  : () => setState(() {
-                      _image = null;
-                      _imageError = null;
-                    }),
-              child: const Text('Remove image'),
-            ),
+        if (_imageError case final error?)
+          Semantics(
+            liveRegion: true,
+            child: Text(error, style: const TextStyle(color: dgeGold)),
           ),
-        if (_imageError case final error?) _errorText(error),
       ],
     );
   }
-
-  Widget _errorText(String text) => Semantics(
-    liveRegion: true,
-    child: Text(text, style: const TextStyle(color: dgeGold)),
-  );
 
   double? _decimal(String input) {
     final value = double.tryParse(input.trim());
     return value != null && value.isFinite ? value : null;
   }
-}
-
-class _ImageUploadBorder extends CustomPainter {
-  const _ImageUploadBorder();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final outline = Path()
-      ..addRRect(
-        RRect.fromRectAndRadius(
-          (Offset.zero & size).deflate(1),
-          const Radius.circular(12),
-        ),
-      );
-    final paint = Paint()
-      ..color = dgeGold
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5;
-    for (final metric in outline.computeMetrics()) {
-      for (var distance = 0.0; distance < metric.length; distance += 9) {
-        canvas.drawPath(
-          metric.extractPath(distance, math.min(distance + 5, metric.length)),
-          paint,
-        );
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(_ImageUploadBorder oldDelegate) => false;
 }

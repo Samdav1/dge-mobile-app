@@ -283,11 +283,7 @@ class _RideRequestCountdownState extends State<_RideRequestCountdown> {
           ],
         ),
         const SizedBox(height: 5),
-        LinearProgressIndicator(
-          value: seconds / 30,
-          minHeight: 3,
-          color: dgeGold,
-        ),
+        LinearProgressIndicator(value: seconds / 30, color: dgeGold),
       ],
     );
   }

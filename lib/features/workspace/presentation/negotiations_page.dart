@@ -10,6 +10,7 @@ import '../../../app/theme/app_theme.dart';
 import '../../../core/widgets/dge_app_bar.dart';
 import '../../../core/widgets/dge_bottom_sheet.dart';
 import '../../auth/presentation/auth_controller.dart';
+import '../../ecosystem/domain/ecosystem_repository.dart';
 import '../../ecosystem/presentation/job_card.dart';
 import '../../ecosystem/presentation/job_contract_drawers.dart';
 import '../data/ride_socket.dart';
@@ -389,6 +390,7 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
             (serviceOwner != null &&
                 serviceOwner == initiator &&
                 serviceOwner != receiver));
+    var refreshRequired = false;
     final saved = await workspaceDrawer<bool>(
       context,
       WorkspaceForm(
@@ -404,24 +406,30 @@ class _NegotiationsPageState extends ConsumerState<NegotiationsPage> {
                 : 'Platform wallet',
         },
         button: accepting ? 'Confirm Acceptance' : 'Confirm Decline',
+        errorCardTitle: accepting
+            ? 'Could not accept the offer'
+            : 'Could not decline the offer',
+        refreshErrorAction: 'Refresh offers',
         submit: (values) async {
-          await api.write(
-            path,
-            method: 'PATCH',
-            data: {
-              'status': update,
-              if (buyerCanChoose)
-                'payment_method': values['Payment method'] == 'Cash'
-                    ? 'cash'
-                    : 'platform',
-            },
-          );
+          try {
+            await api.decideNegotiation(
+              id,
+              accept: accepting,
+              paymentMethod: buyerCanChoose
+                  ? (values['Payment method'] == 'Cash' ? 'cash' : 'platform')
+                  : null,
+            );
+          } on EcosystemFailure catch (failure) {
+            refreshRequired = failure.requiresRefresh;
+            rethrow;
+          }
         },
       ),
     );
-    if (!context.mounted || saved != true) return;
+    if (!context.mounted || (saved != true && !refreshRequired)) return;
     ref.invalidate(_offers);
     if (accepting) ref.invalidate(_acceptedEscrows);
+    if (saved != true) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(accepting ? 'Offer accepted.' : 'Offer declined.'),
